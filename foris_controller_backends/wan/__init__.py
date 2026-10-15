@@ -325,7 +325,7 @@ class WanUci:
 
             # handle VLAN ID
             if vlan_settings:
-                WanUci._update_vlan_id(backend, wan_device, vlan_settings)
+                wan_device = WanUci._update_vlan_id(backend, wan_device, vlan_settings)
 
             if qos:
                 try:
@@ -338,6 +338,12 @@ class WanUci:
                     backend.set_option("sqm", WanUci._LNAME, "enabled", store_bool(qos["enabled"]))
                 except UciException:
                     logger.error("Unable to create sqm record for WAN")
+            elif vlan_settings and section_exists(backend.read("sqm"), "sqm", WanUci._LNAME):
+                # keep the existing sqm record bound to the device that actually carries the traffic
+                try:
+                    backend.set_option("sqm", WanUci._LNAME, "interface", wan_device)
+                except UciException:
+                    logger.error("Unable to update sqm interface for WAN")
         # update wizard passed in foris web (best effort)
         try:
             from foris_controller_backends.web import WebUciCommands
@@ -351,8 +357,11 @@ class WanUci:
         return True
 
     @staticmethod
-    def _update_vlan_id(backend: UciBackend, wan_device: str, vlan_settings: dict) -> None:
-        """Update VLAN ID of WAN interface."""
+    def _update_vlan_id(backend: UciBackend, wan_device: str, vlan_settings: dict) -> str:
+        """Update VLAN ID of WAN interface.
+
+        :returns: name of the wan device after the update (e.g. eth0.100, or eth0 when VLAN is disabled)
+        """
         # Strip the vlan id from device and reuse only the base device
         # E.g.: eth0.100 => eth0
         base_wan_device = wan_device.split(".", maxsplit=1)[0]
@@ -362,12 +371,15 @@ class WanUci:
                 wan_dev_with_vlan_id = f"{base_wan_device}.{vlan_settings['vlan_id']}"
                 backend.set_option("network", "wan", "device", wan_dev_with_vlan_id)
                 backend.set_option("network", "dev_wan", "name", wan_dev_with_vlan_id)
+                return wan_dev_with_vlan_id
             else:
                 # clear the vlan id
                 backend.set_option("network", "wan", "device", base_wan_device)
                 backend.set_option("network", "dev_wan", "name", base_wan_device)
+                return base_wan_device
         except UciException:
             logger.error("Failed to change VLAN ID for WAN device '%s'.", base_wan_device)
+        return wan_device
 
     def update_unconfigured_wan_to_default(self) -> bool:
         """

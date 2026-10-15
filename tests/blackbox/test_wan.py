@@ -1888,6 +1888,52 @@ def test_update_settings_vlan(infrastructure, network_restart_command, device, t
 
 @pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
 @pytest.mark.only_backends(["openwrt"])
+def test_qos_follows_vlan_openwrt(infrastructure, network_restart_command, device, turris_os_version):
+    """SQM has to be bound to the wan device including the VLAN ID."""
+    prepare_turrishw_root(device, turris_os_version)
+    uci = get_uci_module(infrastructure.name)
+
+    def update(**extra):
+        query_infrastructure(
+            infrastructure,
+            {
+                "module": "wan",
+                "action": "update_settings",
+                "kind": "request",
+                "data": {
+                    "wan_settings": {"wan_type": "dhcp", "wan_dhcp": {}},
+                    "wan6_settings": {"wan6_type": "none"},
+                    "mac_settings": {"custom_mac_enabled": False},
+                    **extra,
+                },
+            },
+        )
+        with uci.UciBackend(UCI_CONFIG_DIR_PATH) as backend:
+            data = backend.read()
+        return uci.get_option_named(data, "network", "wan", "device"), uci.get_option_named(
+            data, "sqm", "wan_limit_turris", "interface"
+        )
+
+    qos = {"enabled": True, "upload": 2048, "download": 512}
+
+    # (1) qos and vlan set at once
+    wan_dev, sqm_dev = update(qos=qos, vlan_settings={"enabled": True, "vlan_id": 100})
+    assert wan_dev.endswith(".100")
+    assert sqm_dev == wan_dev
+
+    # (2) vlan changed without qos in the request
+    wan_dev, sqm_dev = update(vlan_settings={"enabled": True, "vlan_id": 200})
+    assert wan_dev.endswith(".200")
+    assert sqm_dev == wan_dev
+
+    # (3) vlan disabled without qos in the request
+    wan_dev, sqm_dev = update(vlan_settings={"enabled": False})
+    assert "." not in wan_dev
+    assert sqm_dev == wan_dev
+
+
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+@pytest.mark.only_backends(["openwrt"])
 def test_update_settings_vlan_openwrt(infrastructure, network_restart_command, device, turris_os_version):
     """Test update of VLAN ID for WAN interface.
 
