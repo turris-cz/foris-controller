@@ -29,9 +29,15 @@ from foris_controller_testtools.utils import (
     get_uci_module,
     match_subdict,
     prepare_turrishw,
+    prepare_turrishw_root,
 )
 
-from .helpers.common import query_infrastructure
+from .helpers.common import (
+    get_uci_backend_data,
+    get_vlan_settings,
+    query_infrastructure,
+    update_vlans,
+)
 
 WIFI_ROOT_PATH = Path(__file__).resolve().parent / "test_wifi_files"
 UBUS_TEST_MOCK_DATA_FILE = "/tmp/ubus_test_mock_data.json"
@@ -277,7 +283,9 @@ def static_leases(uci_configs_init, infrastructure):
         backend.set_option("dhcp", lease2, "name", "clientXY")
 
 
-def test_get_settings(uci_configs_init, infrastructure, lan_dnsmasq_files):
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+def test_get_settings(uci_configs_init, infrastructure, lan_dnsmasq_files, device, turris_os_version):
+    prepare_turrishw_root(device, turris_os_version)
     res = infrastructure.process_message({"module": "lan", "action": "get_settings", "kind": "request"})
     assert res.keys() == {"action", "kind", "data", "module"}
     assert res["data"].keys() == {
@@ -288,7 +296,9 @@ def test_get_settings(uci_configs_init, infrastructure, lan_dnsmasq_files):
         "interface_up_count",
         "lan_redirect",
         "qos",
+        "vlan_settings",
     }
+    assert set(res["data"]["vlan_settings"].keys()) == {"available_interfaces", "vlans"}
     assert res["data"]["mode"] in ["managed", "unmanaged"]
 
     assert set(res["data"]["mode_managed"].keys()) == {"router_ip", "netmask", "dhcp"}
@@ -1761,7 +1771,9 @@ def test_get_settings_dns_option(
 
 
 @pytest.mark.only_backends(["openwrt"])
-def test_get_settings_missing_wireless(uci_configs_init, infrastructure, lan_dnsmasq_files):
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+def test_get_settings_missing_wireless(uci_configs_init, infrastructure, lan_dnsmasq_files, device, turris_os_version):
+    prepare_turrishw_root(device, turris_os_version)
     os.unlink(os.path.join(uci_configs_init[0], "wireless"))
     res = infrastructure.process_message({"module": "lan", "action": "get_settings", "kind": "request"})
     assert set(res.keys()) == {"action", "kind", "data", "module"}
@@ -2592,14 +2604,20 @@ def test_ipv6_address_in_dns(uci_configs_init, infrastructure, device, turris_os
     assert "errors" not in res
 
 
-def test_get_settings_lan_redirect(uci_configs_init, infrastructure, lan_dnsmasq_files):
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+def test_get_settings_lan_redirect(uci_configs_init, infrastructure, lan_dnsmasq_files, device, turris_os_version):
+    prepare_turrishw_root(device, turris_os_version)
     res = infrastructure.process_message({"module": "lan", "action": "get_settings", "kind": "request"})
     assert "errors" not in res.keys()
     assert res["data"]["lan_redirect"]
 
 
 @pytest.mark.only_backends(["openwrt"])
-def test_get_settings_lan_redirect_openwrt(uci_configs_init, infrastructure, lan_dnsmasq_files):
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+def test_get_settings_lan_redirect_openwrt(
+    uci_configs_init, infrastructure, lan_dnsmasq_files, device, turris_os_version
+):
+    prepare_turrishw_root(device, turris_os_version)
     uci = get_uci_module(infrastructure.name)
 
     # with redirect_192_168_1_1.enabled set it should return its value
@@ -2637,7 +2655,9 @@ def test_get_settings_lan_redirect_openwrt(uci_configs_init, infrastructure, lan
 
 
 @pytest.mark.only_backends(["openwrt"])
-def test_ip_slash_netmask(uci_configs_init, infrastructure):
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+def test_ip_slash_netmask(uci_configs_init, infrastructure, device, turris_os_version):
+    prepare_turrishw_root(device, turris_os_version)
     uci = get_uci_module(infrastructure.name)
 
     with uci.UciBackend(UCI_CONFIG_DIR_PATH) as backend:
@@ -3254,3 +3274,148 @@ def test_set_forwarding_to_existing_one(
         "data"
     ]["rules"]
     assert all(e["name"] != "to-be-renamed" for e in res["data"]["rules"])
+
+
+LAN_VLAN_REQUEST = {
+    "mode": "managed",
+    "mode_managed": {"router_ip": "192.168.5.8", "netmask": "255.255.255.0", "dhcp": {"enabled": False}},
+}
+
+
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+def test_vlan_settings(
+    uci_configs_init, infrastructure, network_restart_command, lan_dnsmasq_files, device, turris_os_version
+):
+    """Test setting VLANs on lan ports."""
+    if infrastructure.backend_name == "openwrt":
+        prepare_turrishw_root(device, turris_os_version)
+
+    # There are no VLANs by default
+    settings = get_vlan_settings(infrastructure, "lan")
+    assert settings["vlans"] == []
+    available = settings["available_interfaces"]
+    assert len(available) >= 2
+    first, second = available[:2]
+
+    # Set VLANs (including more VLANs on one port)
+    vlans = [
+        {"interface": first, "vlan_id": 20},
+        {"interface": first, "vlan_id": 30},
+        {"interface": second, "vlan_id": 20},
+    ]
+    update_vlans(infrastructure, "lan", LAN_VLAN_REQUEST, vlans)
+    settings = get_vlan_settings(infrastructure, "lan")
+    assert settings["vlans"] == vlans
+    assert settings["available_interfaces"] == available
+
+    # Omitting `vlan_settings` keeps the VLANs
+    query_infrastructure(
+        infrastructure,
+        {"module": "lan", "action": "update_settings", "kind": "request", "data": LAN_VLAN_REQUEST},
+    )
+    assert get_vlan_settings(infrastructure, "lan")["vlans"] == vlans
+
+    # Invalid VLANs are refused (by the backend or the schema) and nothing changes
+    update_vlans(
+        infrastructure,
+        "lan",
+        LAN_VLAN_REQUEST,
+        [{"interface": "nonexistent", "vlan_id": 20}, {"interface": first, "vlan_id": 20}],
+        reason=[{"msg": "interface-not-available", "interface": "nonexistent", "vlan_id": 20}],
+    )
+    assert get_vlan_settings(infrastructure, "lan")["vlans"] == vlans
+
+    # invalid VLAN ID, missing VLAN ID and duplicates are refused by the schema
+    for invalid in (
+        [{"interface": first, "vlan_id": 0}],
+        [{"interface": first, "vlan_id": 4095}],
+        [{"interface": first}],
+        [{"interface": first, "vlan_id": 20}, {"interface": first, "vlan_id": 20}],
+    ):
+        query_infrastructure(
+            infrastructure,
+            {
+                "module": "lan",
+                "action": "update_settings",
+                "kind": "request",
+                "data": {**LAN_VLAN_REQUEST, "vlan_settings": {"vlans": invalid}},
+            },
+            expect_success=False,
+        )
+
+    # Empty list removes all VLANs
+    update_vlans(infrastructure, "lan", LAN_VLAN_REQUEST, [])
+    assert get_vlan_settings(infrastructure, "lan")["vlans"] == []
+
+
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+@pytest.mark.only_backends(["openwrt"])
+def test_vlan_settings_openwrt(
+    uci_configs_init, infrastructure, network_restart_command, lan_dnsmasq_files, device, turris_os_version
+):
+    """VLAN devices are added to the lan bridge next to the untagged ports."""
+    prepare_turrishw_root(device, turris_os_version)
+    uci = get_uci_module(infrastructure.name)
+
+    available = get_vlan_settings(infrastructure, "lan")["available_interfaces"]
+    first, second = available[:2]
+    untagged = uci.get_option_named(get_uci_backend_data(uci), "network", "br_lan", "ports")
+
+    update_vlans(
+        infrastructure,
+        "lan",
+        LAN_VLAN_REQUEST,
+        [{"interface": first, "vlan_id": 20}, {"interface": second, "vlan_id": 30}],
+    )
+    data = get_uci_backend_data(uci)
+    assert uci.get_option_named(data, "network", "br_lan", "ports") == untagged + [f"{first}.20", f"{second}.30"]
+    for iface, vid in ((first, 20), (second, 30)):
+        section = f"vlan_{iface}_{vid}"
+        assert uci.get_option_named(data, "network", section, "type") == "8021q"
+        assert uci.get_option_named(data, "network", section, "ifname") == iface
+        assert uci.get_option_named(data, "network", section, "vid") == str(vid)
+        assert uci.get_option_named(data, "network", section, "name") == f"{iface}.{vid}"
+
+    # VLAN is removed, the other one stays
+    update_vlans(infrastructure, "lan", LAN_VLAN_REQUEST, [{"interface": second, "vlan_id": 30}])
+    data = get_uci_backend_data(uci)
+    assert uci.get_option_named(data, "network", "br_lan", "ports") == untagged + [f"{second}.30"]
+    assert not uci.section_exists(data, "network", f"vlan_{first}_20")
+    assert uci.section_exists(data, "network", f"vlan_{second}_30")
+
+    update_vlans(infrastructure, "lan", LAN_VLAN_REQUEST, [])
+    data = get_uci_backend_data(uci)
+    assert uci.get_option_named(data, "network", "br_lan", "ports") == untagged
+    assert not uci.section_exists(data, "network", f"vlan_{second}_30")
+
+
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+@pytest.mark.only_backends(["openwrt"])
+def test_vlan_settings_existing_device_section_openwrt(
+    uci_configs_init, infrastructure, network_restart_command, lan_dnsmasq_files, device, turris_os_version
+):
+    """8021q device created by the user (anonymous section) is reused, not duplicated."""
+    prepare_turrishw_root(device, turris_os_version)
+    uci = get_uci_module(infrastructure.name)
+
+    first = get_vlan_settings(infrastructure, "lan")["available_interfaces"][0]
+    with uci.UciBackend(UCI_CONFIG_DIR_PATH) as backend:
+        section = backend.add_section("network", "device")
+        backend.set_option("network", section, "type", "8021q")
+        backend.set_option("network", section, "ifname", first)
+        backend.set_option("network", section, "vid", 20)
+        backend.set_option("network", section, "name", f"{first}.20")
+        backend.add_to_list("network", "br_lan", "ports", [f"{first}.20"])
+
+    vlans = [{"interface": first, "vlan_id": 20}]
+    assert get_vlan_settings(infrastructure, "lan")["vlans"] == vlans
+
+    update_vlans(infrastructure, "lan", LAN_VLAN_REQUEST, vlans)
+
+    data = get_uci_backend_data(uci)
+    sections = [
+        e for e in uci.get_sections_by_type(data, "network", "device") if e["data"].get("name") == f"{first}.20"
+    ]
+    assert [e["name"] for e in sections] == [section]
+    assert not uci.section_exists(data, "network", f"vlan_{first}_20")
+    assert get_vlan_settings(infrastructure, "lan")["vlans"] == vlans

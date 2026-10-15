@@ -1780,110 +1780,289 @@ def test_qos_settings_persistent(
     assert res["data"]["qos"] == {"enabled": False, "upload": 2048, "download": 512}
 
 
+WAN_REQUEST = {
+    "wan_settings": {"wan_type": "dhcp", "wan_dhcp": {}},
+    "wan6_settings": {"wan6_type": "none"},
+    "mac_settings": {"custom_mac_enabled": False},
+}
+
+
+def update_wan_vlans(infrastructure, vlans, reason=None, **extra):
+    """Send wan.update_settings with vlan_settings. The update is expected to pass unless `reason` is provided."""
+    res = query_infrastructure(
+        infrastructure,
+        {
+            "module": "wan",
+            "action": "update_settings",
+            "kind": "request",
+            "data": {**WAN_REQUEST, "vlan_settings": {"vlans": vlans}, **extra},
+        },
+    )
+    if reason is None:
+        assert res["data"] == {"result": True}
+    else:
+        assert res["data"] == {"result": False, "reason": reason}
+
+
+def get_wan_vlan_settings(infrastructure):
+    res = query_infrastructure(infrastructure, {"module": "wan", "action": "get_settings", "kind": "request"})
+    return res["data"]["vlan_settings"]
+
+
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+def test_get_settings_vlan_default(infrastructure, network_restart_command, device, turris_os_version):
+    """Without any VLAN there is exactly one untagged default entry."""
+    if infrastructure.backend_name == "openwrt":
+        prepare_turrishw_root(device, turris_os_version)
+
+    assert get_wan_vlan_settings(infrastructure) == {
+        "available_interfaces": ["eth2"],
+        "vlans": [{"interface": "eth2", "default": True}],
+    }
+
+
 @pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
 @pytest.mark.only_backends(["openwrt"])
 def test_get_settings_vlan_openwrt(infrastructure, network_restart_command, device, turris_os_version):
-    """Test fetching VLAN ID.
-
-    VLAN settings should be 'enabled' only when VLAN ID is set.
-    VLAN settings should be 'disabled' without VLAN ID set.
-    """
+    """Test reading VLANs from the uci config."""
     prepare_turrishw_root(device, turris_os_version)
     uci = get_uci_module(infrastructure.name)
 
-    # (1) no vlan id set
-    res = query_infrastructure(
-        infrastructure,
-        {"module": "wan", "action": "get_settings", "kind": "request"},
-    )
-    assert "vlan_settings" in res["data"]
-    assert res["data"]["vlan_settings"] == {"enabled": False}
-
-    # (2) read vlan id
+    # Implicit VLAN device name (config created by older versions) is the default tagged VLAN
     with uci.UciBackend(UCI_CONFIG_DIR_PATH) as backend:
         backend.set_option("network", "wan", "device", "eth2.200")
 
-    res = query_infrastructure(
-        infrastructure,
-        {"module": "wan", "action": "get_settings", "kind": "request"},
-    )
-    assert "vlan_settings" in res["data"]
-    assert res["data"]["vlan_settings"] == {"enabled": True, "vlan_id": 200}
+    assert get_wan_vlan_settings(infrastructure) == {
+        "available_interfaces": ["eth2"],
+        "vlans": [{"interface": "eth2", "vlan_id": 200, "default": True}],
+    }
+
+    # Explicit 8021q devices + extra unconfigured interface
+    with uci.UciBackend(UCI_CONFIG_DIR_PATH) as backend:
+        backend.add_section("network", "device", "vlan_eth2_848")
+        backend.set_option("network", "vlan_eth2_848", "type", "8021q")
+        backend.set_option("network", "vlan_eth2_848", "ifname", "eth2")
+        backend.set_option("network", "vlan_eth2_848", "vid", 848)
+        backend.set_option("network", "vlan_eth2_848", "name", "eth2.848")
+        backend.set_option("network", "wan", "device", "eth2.848")
+        backend.add_section("network", "interface", "wan_eth2_4")
+        backend.set_option("network", "wan_eth2_4", "proto", "none")
+        backend.set_option("network", "wan_eth2_4", "device", "eth2.4")
+
+    assert get_wan_vlan_settings(infrastructure)["vlans"] == [
+        {"interface": "eth2", "vlan_id": 848, "default": True},
+        {"interface": "eth2", "vlan_id": 4},
+    ]
+
+    # User defined interface, which was not created by us, is ignored
+    with uci.UciBackend(UCI_CONFIG_DIR_PATH) as backend:
+        backend.add_section("network", "interface", "wan_custom")
+        backend.set_option("network", "wan_custom", "proto", "dhcp")
+        backend.set_option("network", "wan_custom", "device", "eth2.7")
+
+    assert get_wan_vlan_settings(infrastructure)["vlans"] == [
+        {"interface": "eth2", "vlan_id": 848, "default": True},
+        {"interface": "eth2", "vlan_id": 4},
+    ]
 
 
 @pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
 def test_update_settings_vlan(infrastructure, network_restart_command, device, turris_os_version):
-    """Test update of VLAN ID for WAN interface.
+    """Test update of VLANs for WAN interface."""
+    if infrastructure.backend_name == "openwrt":
+        prepare_turrishw_root(device, turris_os_version)
 
-    Test following scenarios:
-    * (1) Set VLAN ID
-    * (2) Unset/reset VLAN ID
-    * (3) Setting VLAN ID outside of the defined range (1<, >4094) should fail
-    """
+    # Set tagged default VLAN + extra VLAN
+    vlans = [{"interface": "eth2", "vlan_id": 848, "default": True}, {"interface": "eth2", "vlan_id": 4}]
+    update_wan_vlans(infrastructure, vlans)
+    assert get_wan_vlan_settings(infrastructure)["vlans"] == vlans
 
-    def update(data, expect_success=True):
+    # Untagged default + extra VLAN
+    vlans = [{"interface": "eth2", "default": True}, {"interface": "eth2", "vlan_id": 4}]
+    update_wan_vlans(infrastructure, vlans)
+    assert get_wan_vlan_settings(infrastructure)["vlans"] == vlans
+
+    # Reset to the default only
+    vlans = [{"interface": "eth2", "default": True}]
+    update_wan_vlans(infrastructure, vlans)
+    assert get_wan_vlan_settings(infrastructure)["vlans"] == vlans
+
+    # Omitting `vlan_settings` keeps the VLANs
+    update_wan_vlans(infrastructure, [{"interface": "eth2", "vlan_id": 100, "default": True}])
+    query_infrastructure(
+        infrastructure, {"module": "wan", "action": "update_settings", "kind": "request", "data": WAN_REQUEST}
+    )
+    assert get_wan_vlan_settings(infrastructure)["vlans"] == [{"interface": "eth2", "vlan_id": 100, "default": True}]
+
+    # Values rejected by the schema (range of VLAN ID, empty list, default VLAN missing/duplicated/not first,
+    # untagged extra VLAN, duplicates)
+    for invalid in (
+        [{"interface": "eth2", "vlan_id": 4095, "default": True}],
+        [{"interface": "eth2", "vlan_id": 0, "default": True}],
+        [],
+        [{"interface": "eth2", "vlan_id": 4}],  # no default
+        [{"interface": "eth2", "default": True}, {"interface": "eth2", "vlan_id": 5, "default": True}],  # two defaults
+        [{"interface": "eth2", "vlan_id": 4}, {"interface": "eth2", "default": True}],  # default is not the first one
+        [{"interface": "eth2", "default": True}, {"interface": "eth2"}],  # untagged extra VLAN
+        [
+            {"interface": "eth2", "default": True},
+            {"interface": "eth2", "vlan_id": 4},
+            {"interface": "eth2", "vlan_id": 4},
+        ],
+    ):
         query_infrastructure(
             infrastructure,
-            {"module": "wan", "action": "update_settings", "kind": "request", "data": data},
-            expect_success,
+            {
+                "module": "wan",
+                "action": "update_settings",
+                "kind": "request",
+                "data": {**WAN_REQUEST, "vlan_settings": {"vlans": invalid}},
+            },
+            expect_success=False,
         )
 
-        # `get_settings` should always succeed
-        res = query_infrastructure(
-            infrastructure,
-            {"module": "wan", "action": "get_settings", "kind": "request"},
-        )
-
-        return res
-
-    # (1)
-    res = update(
-        {
-            "wan_settings": {"wan_type": "dhcp", "wan_dhcp": {}},
-            "wan6_settings": {"wan6_type": "none"},
-            "mac_settings": {"custom_mac_enabled": False},
-            "vlan_settings": {"enabled": True, "vlan_id": 100},
-        }
+    # Values rejected by the backend (unknown interface, the default and extra VLAN are the same)
+    update_wan_vlans(
+        infrastructure,
+        [{"interface": "eth9", "default": True}],
+        reason=[{"msg": "interface-not-available", "interface": "eth9"}],
     )
-    assert res["data"]["vlan_settings"]["enabled"] is True
-    assert res["data"]["vlan_settings"]["vlan_id"] == 100
-
-    # (2)
-    res = update(
-        {
-            "wan_settings": {"wan_type": "dhcp", "wan_dhcp": {}},
-            "wan6_settings": {"wan6_type": "none"},
-            "mac_settings": {"custom_mac_enabled": False},
-            "vlan_settings": {"enabled": False},
-        }
+    update_wan_vlans(
+        infrastructure,
+        [{"interface": "eth2", "vlan_id": 4, "default": True}, {"interface": "eth2", "vlan_id": 4}],
+        reason=[{"msg": "vlan-duplicate", "interface": "eth2", "vlan_id": 4}],
     )
-    assert res["data"]["vlan_settings"]["enabled"] is False
-    assert "vlan_id" not in res["data"]["vlan_settings"]
 
-    # (3) test VLAN ID range edge cases (2<, >4094)
-    res = update(
+    # nothing has changed
+    assert get_wan_vlan_settings(infrastructure)["vlans"] == [{"interface": "eth2", "vlan_id": 100, "default": True}]
+
+
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+@pytest.mark.only_backends(["openwrt"])
+def test_update_settings_vlan_openwrt(infrastructure, network_restart_command, device, turris_os_version):
+    """Test uci config written for WAN VLANs."""
+    prepare_turrishw_root(device, turris_os_version)
+    uci = get_uci_module(infrastructure.name)
+
+    update_wan_vlans(
+        infrastructure,
+        [{"interface": "eth2", "vlan_id": 848, "default": True}, {"interface": "eth2", "vlan_id": 4}],
+    )
+    assert network_restart_was_called([])
+    data = get_uci_backend_data(uci)
+
+    def device_section(name):
+        return [
+            e["data"]
+            for e in uci.get_sections_by_type(data, "network", "device")
+            if e["name"].startswith("vlan_") and e["data"].get("name") == name
+        ]
+
+    # Tagged default VLAN + extra VLAN
+    assert uci.get_option_named(data, "network", "wan", "device") == "eth2.848"
+    assert uci.get_option_named(data, "network", "dev_wan", "name") == "eth2"
+    assert device_section("eth2.848") == [{"type": "8021q", "ifname": "eth2", "vid": "848", "name": "eth2.848"}]
+    assert device_section("eth2.4") == [{"type": "8021q", "ifname": "eth2", "vid": "4", "name": "eth2.4"}]
+    assert uci.get_option_named(data, "network", "wan_eth2_4", "proto") == "none"
+    assert uci.get_option_named(data, "network", "wan_eth2_4", "device") == "eth2.4"
+
+    # Change of VLANs removes what is not used anymore
+    update_wan_vlans(
+        infrastructure,
+        [{"interface": "eth2", "vlan_id": 900, "default": True}, {"interface": "eth2", "vlan_id": 4}],
+    )
+    data = get_uci_backend_data(uci)
+    assert uci.get_option_named(data, "network", "wan", "device") == "eth2.900"
+    assert device_section("eth2.848") == []
+    assert len(device_section("eth2.900")) == 1
+    assert len(device_section("eth2.4")) == 1
+
+    # Untagged default VLAN, extra VLAN stays
+    update_wan_vlans(infrastructure, [{"interface": "eth2", "default": True}, {"interface": "eth2", "vlan_id": 4}])
+    data = get_uci_backend_data(uci)
+    assert uci.get_option_named(data, "network", "wan", "device") == "eth2"
+    assert uci.get_option_named(data, "network", "dev_wan", "name") == "eth2"
+    assert device_section("eth2.900") == []
+    assert len(device_section("eth2.4")) == 1
+
+    # Reset
+    update_wan_vlans(infrastructure, [{"interface": "eth2", "default": True}])
+    data = get_uci_backend_data(uci)
+    assert uci.get_option_named(data, "network", "wan", "device") == "eth2"
+    assert device_section("eth2.4") == []
+    assert not uci.section_exists(data, "network", "wan_eth2_4")
+
+
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+@pytest.mark.only_backends(["openwrt"])
+def test_update_settings_vlan_keeps_custom_mac_openwrt(
+    infrastructure, network_restart_command, device, turris_os_version
+):
+    """Custom MAC is stored in the section of the physical port, not of the VLAN device."""
+    prepare_turrishw_root(device, turris_os_version)
+    uci = get_uci_module(infrastructure.name)
+
+    res = query_infrastructure(
+        infrastructure,
         {
-            "wan_settings": {"wan_type": "dhcp", "wan_dhcp": {}},
-            "wan6_settings": {"wan6_type": "none"},
-            "mac_settings": {"custom_mac_enabled": False},
-            "vlan_settings": {"enabled": True, "vlan_id": 4095},
+            "module": "wan",
+            "action": "update_settings",
+            "kind": "request",
+            "data": {
+                **WAN_REQUEST,
+                "mac_settings": {"custom_mac_enabled": True, "custom_mac": "11:22:33:44:55:66"},
+                "vlan_settings": {"vlans": [{"interface": "eth2", "vlan_id": 100, "default": True}]},
+            },
         },
-        expect_success=False,
     )
-    assert res["data"]["vlan_settings"]["enabled"] is False
-    assert "vlan_id" not in res["data"]["vlan_settings"]
+    assert res["data"]["result"] is True
+    data = get_uci_backend_data(uci)
+    assert uci.get_option_named(data, "network", "dev_wan", "name") == "eth2"
+    assert uci.get_option_named(data, "network", "dev_wan", "macaddr") == "11:22:33:44:55:66"
 
-    res = update(
+    # the custom mac is still there when only mac settings are updated
+    res = query_infrastructure(
+        infrastructure,
         {
-            "wan_settings": {"wan_type": "dhcp", "wan_dhcp": {}},
-            "wan6_settings": {"wan6_type": "none"},
-            "mac_settings": {"custom_mac_enabled": False},
-            "vlan_settings": {"enabled": True, "vlan_id": 0},
+            "module": "wan",
+            "action": "update_settings",
+            "kind": "request",
+            "data": {**WAN_REQUEST, "mac_settings": {"custom_mac_enabled": True, "custom_mac": "11:22:33:44:55:77"}},
         },
-        expect_success=False,
     )
-    assert res["data"]["vlan_settings"]["enabled"] is False
-    assert "vlan_id" not in res["data"]["vlan_settings"]
+    data = get_uci_backend_data(uci)
+    assert uci.get_option_named(data, "network", "wan", "device") == "eth2.100"
+    assert uci.get_option_named(data, "network", "dev_wan", "name") == "eth2"
+    assert uci.get_option_named(data, "network", "dev_wan", "macaddr") == "11:22:33:44:55:77"
+
+
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+@pytest.mark.only_backends(["openwrt"])
+def test_update_settings_vlan_migrate_implicit_openwrt(
+    infrastructure, network_restart_command, device, turris_os_version
+):
+    """Config with implicit VLAN device name (`eth2.100`) is rewritten to explicit 8021q device on update."""
+    prepare_turrishw_root(device, turris_os_version)
+    uci = get_uci_module(infrastructure.name)
+
+    with uci.UciBackend(UCI_CONFIG_DIR_PATH) as backend:
+        backend.set_option("network", "wan", "device", "eth2.100")
+        backend.add_section("network", "device", "dev_wan")
+        backend.set_option("network", "dev_wan", "name", "eth2.100")
+
+    # update without vlan_settings keeps the VLAN and only fixes the name of the physical port
+    query_infrastructure(
+        infrastructure, {"module": "wan", "action": "update_settings", "kind": "request", "data": WAN_REQUEST}
+    )
+    data = get_uci_backend_data(uci)
+    assert uci.get_option_named(data, "network", "wan", "device") == "eth2.100"
+    assert uci.get_option_named(data, "network", "dev_wan", "name") == "eth2"
+    assert get_wan_vlan_settings(infrastructure)["vlans"] == [{"interface": "eth2", "vlan_id": 100, "default": True}]
+
+    update_wan_vlans(infrastructure, [{"interface": "eth2", "vlan_id": 100, "default": True}])
+    data = get_uci_backend_data(uci)
+    assert uci.get_option_named(data, "network", "vlan_eth2_100", "type") == "8021q"
+    assert uci.get_option_named(data, "network", "vlan_eth2_100", "ifname") == "eth2"
 
 
 @pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
@@ -1893,114 +2072,65 @@ def test_qos_follows_vlan_openwrt(infrastructure, network_restart_command, devic
     prepare_turrishw_root(device, turris_os_version)
     uci = get_uci_module(infrastructure.name)
 
-    def update(**extra):
-        query_infrastructure(
-            infrastructure,
-            {
-                "module": "wan",
-                "action": "update_settings",
-                "kind": "request",
-                "data": {
-                    "wan_settings": {"wan_type": "dhcp", "wan_dhcp": {}},
-                    "wan6_settings": {"wan6_type": "none"},
-                    "mac_settings": {"custom_mac_enabled": False},
-                    **extra,
-                },
-            },
-        )
-        with uci.UciBackend(UCI_CONFIG_DIR_PATH) as backend:
-            data = backend.read()
+    def update(vlans, **extra):
+        update_wan_vlans(infrastructure, vlans, **extra)
+        data = get_uci_backend_data(uci)
         return uci.get_option_named(data, "network", "wan", "device"), uci.get_option_named(
             data, "sqm", "wan_limit_turris", "interface"
         )
 
     qos = {"enabled": True, "upload": 2048, "download": 512}
 
-    # (1) qos and vlan set at once
-    wan_dev, sqm_dev = update(qos=qos, vlan_settings={"enabled": True, "vlan_id": 100})
-    assert wan_dev.endswith(".100")
+    # qos and vlan set at once
+    wan_dev, sqm_dev = update([{"interface": "eth2", "vlan_id": 100, "default": True}], qos=qos)
+    assert wan_dev == "eth2.100"
     assert sqm_dev == wan_dev
 
-    # (2) vlan changed without qos in the request
-    wan_dev, sqm_dev = update(vlan_settings={"enabled": True, "vlan_id": 200})
-    assert wan_dev.endswith(".200")
+    # vlan changed without qos in the request
+    wan_dev, sqm_dev = update([{"interface": "eth2", "vlan_id": 200, "default": True}])
+    assert wan_dev == "eth2.200"
     assert sqm_dev == wan_dev
 
-    # (3) vlan disabled without qos in the request
-    wan_dev, sqm_dev = update(vlan_settings={"enabled": False})
-    assert "." not in wan_dev
+    # vlan disabled without qos in the request
+    wan_dev, sqm_dev = update([{"interface": "eth2", "default": True}])
+    assert wan_dev == "eth2"
+    assert sqm_dev == wan_dev
+
+    # vlan changed while qos is being disabled
+    wan_dev, sqm_dev = update([{"interface": "eth2", "vlan_id": 300, "default": True}], qos={"enabled": False})
+    assert wan_dev == "eth2.300"
     assert sqm_dev == wan_dev
 
 
 @pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
 @pytest.mark.only_backends(["openwrt"])
-def test_update_settings_vlan_openwrt(infrastructure, network_restart_command, device, turris_os_version):
-    """Test update of VLAN ID for WAN interface.
-
-    Test following scenarios:
-    * (1) Set VLAN ID
-    * (2) Unset/reset VLAN ID
-    * (3) Setting VLAN ID outside of the defined range (1<, >4094) should fail
-    """
+def test_update_settings_vlan_removed_from_firewall_zone_openwrt(
+    infrastructure, network_restart_command, device, turris_os_version
+):
+    """Removed additional VLAN interface is not left in the firewall zones."""
+    prepare_turrishw_root(device, turris_os_version)
     uci = get_uci_module(infrastructure.name)
 
-    def update(data, expect_success=True):
-        query_infrastructure(
-            infrastructure,
-            {"module": "wan", "action": "update_settings", "kind": "request", "data": data},
-            expect_success,
-        )
+    def wan_zone_networks():
+        data = get_uci_backend_data(uci)
+        (zone,) = [e for e in uci.get_sections_by_type(data, "firewall", "zone") if e["data"].get("name") == "wan"]
+        return zone["name"], zone["data"]["network"]
 
-        if expect_success:
-            assert network_restart_was_called([])
-
-        return get_uci_backend_data(uci)
-
-    # (1)
-    data = update(
-        {
-            "wan_settings": {"wan_type": "dhcp", "wan_dhcp": {}},
-            "wan6_settings": {"wan6_type": "none"},
-            "mac_settings": {"custom_mac_enabled": False},
-            "vlan_settings": {"enabled": True, "vlan_id": 100},
-        }
+    update_wan_vlans(
+        infrastructure,
+        [{"interface": "eth2", "default": True}, {"interface": "eth2", "vlan_id": 4}],
     )
-    assert uci.get_option_named(data, "network", "wan", "device", "") == "eth2.100"
-    assert uci.get_option_named(data, "network", "dev_wan", "name", "") == "eth2.100"
+    zone, networks = wan_zone_networks()
+    with uci.UciBackend(UCI_CONFIG_DIR_PATH) as backend:
+        backend.add_to_list("firewall", zone, "network", ["wan_eth2_4"])
+    assert wan_zone_networks()[1] == networks + ["wan_eth2_4"]
 
-    # (2)
-    data = update(
-        {
-            "wan_settings": {"wan_type": "dhcp", "wan_dhcp": {}},
-            "wan6_settings": {"wan6_type": "none"},
-            "mac_settings": {"custom_mac_enabled": False},
-            "vlan_settings": {"enabled": False},
-        }
+    # the VLAN stays -> zone is kept
+    update_wan_vlans(
+        infrastructure,
+        [{"interface": "eth2", "default": True}, {"interface": "eth2", "vlan_id": 4}],
     )
-    assert uci.get_option_named(data, "network", "wan", "device", "") == "eth2"
-    assert uci.get_option_named(data, "network", "dev_wan", "name", "") == "eth2"
+    assert wan_zone_networks()[1] == networks + ["wan_eth2_4"]
 
-    # (3) test VLAN ID range edge cases (1<, >4094)
-    data = update(
-        {
-            "wan_settings": {"wan_type": "dhcp", "wan_dhcp": {}},
-            "wan6_settings": {"wan6_type": "none"},
-            "mac_settings": {"custom_mac_enabled": False},
-            "vlan_settings": {"enabled": True, "vlan_id": 4095},
-        },
-        expect_success=False,
-    )
-    assert uci.get_option_named(data, "network", "wan", "device", "") == "eth2"
-    assert uci.get_option_named(data, "network", "dev_wan", "name", "") == "eth2"
-
-    data = update(
-        {
-            "wan_settings": {"wan_type": "dhcp", "wan_dhcp": {}},
-            "wan6_settings": {"wan6_type": "none"},
-            "mac_settings": {"custom_mac_enabled": False},
-            "vlan_settings": {"enabled": True, "vlan_id": 0},
-        },
-        expect_success=False,
-    )
-    assert uci.get_option_named(data, "network", "wan", "device", "") == "eth2"
-    assert uci.get_option_named(data, "network", "dev_wan", "name", "") == "eth2"
+    update_wan_vlans(infrastructure, [{"interface": "eth2", "default": True}])
+    assert wan_zone_networks()[1] == networks

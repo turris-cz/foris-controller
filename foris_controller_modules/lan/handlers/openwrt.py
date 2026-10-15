@@ -47,8 +47,8 @@ class OpenwrtLanHandler(Handler, BaseOpenwrtHandler):
         :param new_settings: new settings dictionary
         :type new_settings: dict
 
-        :return: True if update passes
-        :rtype: boolean
+        :return: {"result": True} if update passes, {"result": False, "reason": [...]} otherwise
+        :rtype: dict
         """
         return self.uci.update_settings(**new_settings)
 

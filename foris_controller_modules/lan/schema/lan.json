@@ -102,10 +102,11 @@
                     "interface_count": {"type": "integer", "minimum": 0},
                     "interface_up_count": {"type": "integer", "minimum": 0},
                     "lan_redirect": {"$ref": "#/definitions/lan_redirect"},
-                    "qos": {"$ref": "#/definitions/qos_get"}
+                    "qos": {"$ref": "#/definitions/qos_get"},
+                    "vlan_settings": {"$ref": "#/definitions/vlan_settings_get"}
             },
             "additionalProperties": false,
-            "required": ["mode", "mode_managed", "mode_unmanaged", "interface_count", "qos"]
+            "required": ["mode", "mode_managed", "mode_unmanaged", "interface_count", "qos", "vlan_settings"]
         },
         "lan_settings_set": {
             "oneOf": [
@@ -115,7 +116,8 @@
                         "mode": {"allOf": [{"$ref": "#/definitions/lan_mode"}, {"enum": ["managed"]}]},
                         "mode_managed": {"$ref": "#/definitions/lan_managed_settings_set"},
                         "lan_redirect": {"$ref": "#/definitions/lan_redirect"},
-                        "qos": {"$ref": "#/definitions/qos_set"}
+                        "qos": {"$ref": "#/definitions/qos_set"},
+                        "vlan_settings": {"$ref": "#/definitions/vlan_settings_set"}
                     },
                     "additionalProperties": false,
                     "required": ["mode", "mode_managed"]
@@ -126,7 +128,8 @@
                         "mode": {"allOf": [{"$ref": "#/definitions/lan_mode"}, {"enum": ["unmanaged"]}]},
                         "mode_unmanaged": {"$ref": "#/definitions/lan_unmanaged_settings_set"},
                         "lan_redirect": {"$ref": "#/definitions/lan_redirect"},
-                        "qos": {"$ref": "#/definitions/qos_set"}
+                        "qos": {"$ref": "#/definitions/qos_set"},
+                        "vlan_settings": {"$ref": "#/definitions/vlan_settings_set"}
                     },
                     "additionalProperties": false,
                     "required": ["mode", "mode_unmanaged"]
@@ -376,7 +379,8 @@
                 "data": {
                     "type": "object",
                     "properties": {
-                        "result": {"type": "boolean"}
+                        "result": {"type": "boolean"},
+                        "reason": {"$ref": "#/definitions/vlan_update_reasons"}
                     },
                     "additionalProperties": false,
                     "required": ["result"]

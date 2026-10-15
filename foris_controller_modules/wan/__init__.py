@@ -39,18 +39,18 @@ class WanModule(BaseModule):
         """Updates wan settings
         :param data: new wan settings
         :type data: dict
-        :returns: result of the update {'result': True/False}
+        :returns: result of the update {'result': True} or {'result': False, 'reason': [...]}
         :rtype: dict
         """
         res = self.handler.update_settings(data)
-        if res:
+        if res["result"]:
             notify_data = {
                 "wan_type": data["wan_settings"]["wan_type"],
                 "wan6_type": data["wan6_settings"]["wan6_type"],
                 "custom_mac_enabled": data["mac_settings"]["custom_mac_enabled"],
             }
             self.notify("update_settings", notify_data)
-        return {"result": res}
+        return res
 
     def action_connection_test_trigger(self, data):
         """Triggers connectio test

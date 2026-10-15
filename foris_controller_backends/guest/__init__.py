@@ -23,6 +23,12 @@ from foris_controller.exceptions import UciException, UciRecordNotFound
 from foris_controller_backends.lan import LanFiles, LanUci
 from foris_controller_backends.maintain import MaintainCommands
 from foris_controller_backends.services import OpenwrtServices
+from foris_controller_backends.wan import (
+    available_interfaces,
+    get_vlans,
+    set_bridge_vlans,
+    validate_vlans,
+)
 from foris_controller_backends.uci import (
     UciBackend,
     get_option_named,
@@ -97,6 +103,11 @@ class GuestUci:
 
         guest["interface_count"] = NetworksUci.get_interface_count(network_data, wireless_data, "guest")
         guest["interface_up_count"] = NetworksUci.get_interface_count(network_data, wireless_data, "guest", True)
+
+        guest["vlan_settings"] = {
+            "available_interfaces": available_interfaces("guest"),
+            "vlans": get_vlans(network_data, "guest"),
+        }
 
         return guest
 
@@ -321,7 +332,11 @@ class GuestUci:
                 wireless = {}
         return GuestUci.get_guest_network_settings(network, firewall, dhcp, sqm, wireless)
 
-    def update_settings(self, **new_settings):
+    def update_settings(self, **new_settings) -> dict:
+        vlan_settings = new_settings.pop("vlan_settings", None)
+        if vlan_settings and (reasons := validate_vlans(vlan_settings["vlans"], available_interfaces("guest"))):
+            return {"result": False, "reason": reasons}
+
         with UciBackend() as backend:
             from foris_controller_backends.wifi import WifiUci
 
@@ -329,6 +344,8 @@ class GuestUci:
             if not new_settings["enabled"]:
                 WifiUci.set_guest_wifi_disabled(backend)
             sqm_cmd = GuestUci.set_guest_network(backend, new_settings)
+            if vlan_settings:
+                set_bridge_vlans(backend, "guest", vlan_settings["vlans"])
 
         with OpenwrtServices() as services:
             # try to restart sqm (best effort) in might not be installed yet
@@ -339,4 +356,4 @@ class GuestUci:
                 services.disable("sqm", fail_on_error=False)
 
         MaintainCommands().restart_network()
-        return True
+        return {"result": True}

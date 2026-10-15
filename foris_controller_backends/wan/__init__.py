@@ -25,16 +25,328 @@ from foris_controller.utils import parse_to_list, unwrap_list
 from foris_controller_backends.cmdline import AsyncCommand, BaseCmdLine
 from foris_controller_backends.files import BaseFile
 from foris_controller_backends.maintain import MaintainCommands
-from foris_controller_backends.networks import NetworksCmd, NetworksUci
 from foris_controller_backends.uci import (
     UciBackend,
     get_option_named,
+    get_sections_by_type,
     parse_bool,
     section_exists,
     store_bool,
 )
 
 logger = logging.getLogger(__name__)
+
+# --- 802.1Q VLAN helpers (used by the wan, lan, guest and networks backends) ---
+#
+# VLANs are stored in /etc/config/network as explicit `device` sections of type '8021q'
+# (named `vlan_<iface>_<vid>`). Bridges (lan, guest) get the VLAN devices as additional ports;
+# wan uses the "default" VLAN as its device and every other WAN VLAN gets an unconfigured
+# interface (`wan_<iface>_<vid>`, proto 'none').
+
+VLAN_SECTION_PREFIX = "vlan_"
+WAN_VLAN_IFACE_PREFIX = "wan_"
+
+
+def _safe_name(iface: str) -> str:
+    return iface.replace("-", "_").replace(".", "_")
+
+
+def vlan_device_name(iface: str, vid: int) -> str:
+    return f"{iface}.{vid}"
+
+
+def vlan_section_name(iface: str, vid: int) -> str:
+    return f"{VLAN_SECTION_PREFIX}{_safe_name(iface)}_{vid}"
+
+
+def wan_vlan_iface_name(iface: str, vid: int) -> str:
+    return f"{WAN_VLAN_IFACE_PREFIX}{_safe_name(iface)}_{vid}"
+
+
+def parse_vlan_device(network_data: dict, name: str) -> tuple[str, int | None]:
+    """Split device name to the base interface and VLAN ID.
+
+    Explicit 8021q device sections are checked first, plain `<iface>.<vid>` names
+    (implicit VLANs created by netifd) are supported as a fallback.
+
+    :returns: (base interface, vlan id or None when the device is not a VLAN)
+    """
+    for section in get_sections_by_type(network_data, "network", "device"):
+        data = section["data"]
+        if data.get("type") == "8021q" and data.get("name") == name and "ifname" in data and "vid" in data:
+            try:
+                return data["ifname"], int(data["vid"])
+            except ValueError:
+                break
+    base, sep, vid = name.rpartition(".")
+    if sep and base and vid.isdigit():
+        return base, int(vid)
+    return name, None
+
+
+def _bridge_section(network_data: dict, net: str) -> str | None:
+    """Find name of the bridge device section of the network (`lan`, `guest`)."""
+    from foris_controller_backends.networks import convert_network_name
+
+    net = convert_network_name(net)
+    if section_exists(network_data, "network", f"br_{net}"):
+        return f"br_{net}"
+    # anonymous bridge, e.g. `br-lan` or `br-guest-turris`
+    names = {f"br-{net}", f"br-{net.replace('_', '-')}"}
+    for section in get_sections_by_type(network_data, "network", "device"):
+        if section["data"].get("name") in names and section["data"].get("type", "bridge") == "bridge":
+            return section["name"]
+    return None
+
+
+def _bridge_ports(network_data: dict, section: str | None) -> list[str]:
+    if section is None:
+        return []
+    ports = get_option_named(network_data, "network", section, "ports", [])
+    return list(ports) if isinstance(ports, (list, tuple)) else [ports]
+
+
+def _get_bridge_vlans(network_data: dict, net: str) -> list[dict]:
+    """Get VLANs which are added to the bridge of the network as additional ports."""
+    result = []
+    for port in _bridge_ports(network_data, _bridge_section(network_data, net)):
+        base, vid = parse_vlan_device(network_data, port)
+        if vid is not None:
+            result.append({"interface": base, "vlan_id": vid})
+    return result
+
+
+def _get_wan_vlans(network_data: dict) -> list[dict]:
+    """Get wan VLANs. The first record is the default one (the one used by the `wan` interface).
+
+    Empty list is returned when wan device is not configured.
+    """
+    wan_device = get_option_named(network_data, "network", "wan", "device", "")
+    if not wan_device or wan_device.startswith("@"):
+        return []
+    base, vid = parse_vlan_device(network_data, wan_device)
+    default = {"interface": base, "default": True}
+    if vid is not None:
+        default["vlan_id"] = vid
+    result = [default]
+
+    extras = []
+    for section in get_sections_by_type(network_data, "network", "interface"):
+        if not section["name"].startswith(WAN_VLAN_IFACE_PREFIX):
+            continue
+        extra_base, extra_vid = parse_vlan_device(network_data, section["data"].get("device", ""))
+        if extra_vid is None or section["name"] != wan_vlan_iface_name(extra_base, extra_vid):
+            continue  # not created by us
+        extras.append({"interface": extra_base, "vlan_id": extra_vid})
+    result.extend(sorted(extras, key=lambda e: (e["interface"], e["vlan_id"])))
+    return result
+
+
+def get_vlans(network_data: dict, network: str) -> list[dict]:
+    """Get VLANs of the network (`wan`, `lan` or `guest`).
+
+    wan: the first record is the default VLAN, the rest are additional ones (see `_get_wan_vlans`).
+    lan, guest: VLANs added to the bridge of the network as additional ports.
+    """
+    if network == "wan":
+        return _get_wan_vlans(network_data)
+    return _get_bridge_vlans(network_data, network)
+
+
+def available_interfaces(net: str) -> list[str]:
+    """Get ethernet ports assigned (untagged) to the network (`wan`, `lan`, `guest`) by the networks module.
+
+    Note: don't call it inside of an open `UciBackend` transaction, the networks module opens its own.
+    """
+    from foris_controller_backends.networks import NetworksUci
+
+    return [e["id"] for e in NetworksUci().get_settings()["networks"][net] if e["type"] == "eth"]
+
+
+def validate_vlans(
+    vlans: list[dict],
+    available: list[str],
+) -> list[dict]:
+    """Check the parts of the requested vlans which can't be checked by the json schema.
+
+    The structure (tagged VLANs, exactly one default VLAN of wan, ...) is checked by the json schema.
+
+    :param available: interfaces which can be used
+    :returns: list of reasons, empty if the vlans are valid
+    """
+    reasons = []
+    seen = set()
+    for vlan in vlans:
+        iface, vid = vlan["interface"], vlan.get("vlan_id")
+        reason = {"interface": iface}
+        if vid is not None:
+            reason["vlan_id"] = vid
+        if iface not in available:
+            reasons.append({"msg": "interface-not-available", **reason})
+        elif (iface, vid) in seen:  # e.g. the default and the additional VLAN of wan
+            reasons.append({"msg": "vlan-duplicate", **reason})
+        seen.add((iface, vid))
+    return reasons
+
+
+def _find_vlan_section(network_data: dict, name: str) -> str | None:
+    """Find the 8021q device section of the device (e.g. `lan1.20`) whatever its section name is.
+
+    The section might have been created by the user (e.g. in LuCI), duplicated sections must be avoided.
+    """
+    for section in get_sections_by_type(network_data, "network", "device"):
+        if section["data"].get("type") == "8021q" and section["data"].get("name") == name:
+            return section["name"]
+    return None
+
+
+def ensure_vlan_device(backend: UciBackend, iface: str, vid: int) -> str:
+    """Create (or update) the 8021q device section.
+
+    :returns: name of the vlan device, e.g. `lan1.20`
+    """
+    name = vlan_device_name(iface, vid)
+    section = _find_vlan_section(backend.read("network"), name) or vlan_section_name(iface, vid)
+    backend.add_section("network", "device", section)
+    backend.set_option("network", section, "type", "8021q")
+    backend.set_option("network", section, "ifname", iface)
+    backend.set_option("network", section, "vid", vid)
+    backend.set_option("network", section, "name", name)
+    return name
+
+
+def _is_referenced(network_data: dict, device: str) -> bool:
+    for section in get_sections_by_type(network_data, "network", "interface"):
+        if section["data"].get("device") == device:
+            return True
+    for section in get_sections_by_type(network_data, "network", "device"):
+        ports = section["data"].get("ports", [])
+        if device in (ports if isinstance(ports, (list, tuple)) else [ports]):
+            return True
+    return False
+
+
+def remove_vlan_device(backend: UciBackend, device: str) -> None:
+    """Delete the 8021q device section created by us, but only if nothing references the device anymore."""
+    network_data = backend.read("network")
+    if _is_referenced(network_data, device):
+        return
+    for section in get_sections_by_type(network_data, "network", "device"):
+        data = section["data"]
+        if (
+            section["name"].startswith(VLAN_SECTION_PREFIX)
+            and data.get("type") == "8021q"
+            and data.get("name") == device
+        ):
+            backend.del_section("network", section["name"])
+
+
+def set_bridge_vlans(backend: UciBackend, net: str, vlans: list[dict]) -> bool:
+    """Replace VLAN ports of the bridge, untagged ports are kept untouched.
+
+    :param net: `lan` or `guest`
+    :returns: False if the bridge doesn't exist
+    """
+    network_data = backend.read("network")
+    section = _bridge_section(network_data, net)
+    if section is None:
+        logger.error("Bridge of network '%s' not found, can't set VLANs.", net)
+        return False
+
+    untagged, old_vlan_devices = [], []
+    for port in _bridge_ports(network_data, section):
+        if parse_vlan_device(network_data, port)[1] is None:
+            untagged.append(port)
+        else:
+            old_vlan_devices.append(port)
+
+    new_vlan_devices = [ensure_vlan_device(backend, e["interface"], e["vlan_id"]) for e in vlans]
+    ports = untagged + new_vlan_devices
+    backend.replace_list("network", section, "ports", ports)
+
+    for device in old_vlan_devices:
+        if device not in new_vlan_devices:
+            remove_vlan_device(backend, device)
+    return True
+
+
+def update_sqm_wan_interface(backend: UciBackend, device: str | None) -> None:
+    """Keep the existing sqm record of wan bound to the device that actually carries the traffic.
+
+    Nothing is done when there is no device or when sqm is not configured (it might not be installed).
+    """
+    if not device:
+        return
+    try:
+        if section_exists(backend.read("sqm"), "sqm", WanUci._LNAME):
+            backend.set_option("sqm", WanUci._LNAME, "interface", device)
+    except UciException:
+        logger.error("Unable to update sqm interface for WAN")
+
+
+def remove_from_firewall_zones(backend: UciBackend, network: str) -> None:
+    """Remove the (deleted) network from networks of all firewall zones."""
+    try:
+        firewall_data = backend.read("firewall")
+    except UciException:
+        return  # firewall is not configured
+    for zone in get_sections_by_type(firewall_data, "firewall", "zone"):
+        networks = zone["data"].get("network", [])
+        networks = list(networks) if isinstance(networks, (list, tuple)) else networks.split()
+        if network in networks:
+            backend.replace_list("firewall", zone["name"], "network", [e for e in networks if e != network])
+
+
+def set_wan_vlans(backend: UciBackend, vlans: list[dict], old_vlans: list[dict] | None = None) -> str | None:
+    """Set wan VLANs.
+
+    The default VLAN is used by the `wan` interface (untagged when it has no vlan_id). Other VLANs
+    are created as unconfigured interfaces so they can be configured by the user.
+    When there is no default VLAN in `vlans` (e.g. wan has no port assigned) all wan VLANs are removed.
+
+    :param old_vlans: previous wan VLANs, if they can't be determined from the current uci data
+                      (e.g. wan device was already overwritten in the same transaction)
+    :returns: device used by the `wan` interface (e.g. `eth2` or `eth2.848`), None if there is no default VLAN
+    """
+    network_data = backend.read("network")
+    if old_vlans is None:
+        old_vlans = get_vlans(network_data, "wan")
+
+    default = next((e for e in vlans if e.get("default")), None)
+    wan_device = None
+    new_extras = []
+    if default:
+        base = default["interface"]
+        wan_device = ensure_vlan_device(backend, base, default["vlan_id"]) if "vlan_id" in default else base
+        backend.set_option("network", "wan", "device", wan_device)
+        # the device section describes the physical port (custom mac is set there)
+        backend.add_section("network", "device", "dev_wan")
+        backend.set_option("network", "dev_wan", "name", base)
+
+        new_extras = [e for e in vlans if not e.get("default")]
+        for extra in new_extras:
+            device = ensure_vlan_device(backend, extra["interface"], extra["vlan_id"])
+            iface = wan_vlan_iface_name(extra["interface"], extra["vlan_id"])
+            if not section_exists(network_data, "network", iface):
+                backend.add_section("network", "interface", iface)
+                backend.set_option("network", iface, "proto", "none")
+                backend.set_option("network", iface, "device", device)
+
+    # clean up what is not used anymore
+    new_keys = {(e["interface"], e["vlan_id"]) for e in new_extras}
+    for old in old_vlans[1:]:
+        if (old["interface"], old["vlan_id"]) not in new_keys:
+            iface = wan_vlan_iface_name(old["interface"], old["vlan_id"])
+            backend.del_section("network", iface)
+            remove_from_firewall_zones(backend, iface)
+            remove_vlan_device(backend, vlan_device_name(old["interface"], old["vlan_id"]))
+    old_default = old_vlans[0] if old_vlans else None
+    if old_default and "vlan_id" in old_default:
+        old_device = vlan_device_name(old_default["interface"], old_default["vlan_id"])
+        if old_device != wan_device:
+            remove_vlan_device(backend, old_device)
+
+    return wan_device
 
 
 class WanUci:
@@ -111,6 +423,8 @@ class WanUci:
 
         custom_mac = WanUci._fetch_mac_address(network_data)
 
+        from foris_controller_backends.networks import NetworksUci
+
         networks = NetworksUci()
         networks_settings = networks.get_settings()
         wan = networks_settings["networks"]["wan"]
@@ -126,24 +440,12 @@ class WanUci:
         if custom_mac:
             mac_settings.update({"custom_mac_enabled": True, "custom_mac": custom_mac})
 
-        # Try to get VLAN ID of wan device.
-        # Note: use this little workaround to get wan interface device without the need of changing turrishw
-        # to be able to detect devices with VLAN ID set (e.g. eth0.100).
-        # Fetch the device directly from uci config - for now.
-        wan_device = get_option_named(network_data, "network", "wan", "device", "")
-
-        # TODO: Let the `turrishw` fetch the wan device (regardless of presence of VLAN ID) and use that.
-
-        vlan_settings = {}
-        vlan_id = None
-        if "." in wan_device:
-            vlan_id = wan_device.rsplit(".")[-1]
-
-        if vlan_id is not None:
-            vlan_settings["enabled"] = True
-            vlan_settings["vlan_id"] = int(vlan_id)
-        else:
-            vlan_settings["enabled"] = False
+        # VLANs
+        wan_ports = [e["id"] for e in wan if e["type"] == "eth"]
+        wan_vlans = get_vlans(network_data, "wan")
+        if not wan_vlans and wan_ports:
+            wan_vlans = [{"interface": wan_ports[0], "default": True}]
+        vlan_settings = {"available_interfaces": wan_ports, "vlans": wan_vlans}
 
         qos = {}
         qos["enabled"] = parse_bool(get_option_named(sqm_data, "sqm", WanUci._LNAME, "enabled", "0"))
@@ -171,7 +473,10 @@ class WanUci:
         # try to fallback on `interface 'wan'`, i.e. OpenWrt 19.07 style config syntax
         return get_option_named(network_data, "network", "wan", "macaddr", "")
 
-    def update_settings(self, wan_settings, wan6_settings, mac_settings, qos=None, vlan_settings=None):
+    def update_settings(self, wan_settings, wan6_settings, mac_settings, qos=None, vlan_settings=None) -> dict:
+        if vlan_settings and (reasons := validate_vlans(vlan_settings["vlans"], available_interfaces("wan"))):
+            return {"result": False, "reason": reasons}
+
         with UciBackend() as backend:
             # WAN
             wan_type = wan_settings["wan_type"]
@@ -313,19 +618,22 @@ class WanUci:
 
             # create new `device dev_wan` section in case there is none and wasn't created through migration
             network_data = backend.read("network")
-            wan_device = get_option_named(network_data, "network", "wan", "device")
-            backend.add_section("network", "device", "dev_wan")
-            backend.set_option("network", "dev_wan", "name", wan_device)
+            # (wan has no device when there is no port assigned to it)
+            wan_device = get_option_named(network_data, "network", "wan", "device", "")
+            if wan_device:
+                backend.add_section("network", "device", "dev_wan")
+                # the device section describes the physical port, not the VLAN device
+                backend.set_option("network", "dev_wan", "name", parse_vlan_device(network_data, wan_device)[0])
 
-            # MAC
-            if mac_settings["custom_mac_enabled"]:
-                backend.set_option("network", "dev_wan", "macaddr", mac_settings["custom_mac"])
-            else:
-                backend.del_option("network", "dev_wan", "macaddr", fail_on_error=False)
+                # MAC
+                if mac_settings["custom_mac_enabled"]:
+                    backend.set_option("network", "dev_wan", "macaddr", mac_settings["custom_mac"])
+                else:
+                    backend.del_option("network", "dev_wan", "macaddr", fail_on_error=False)
 
             # handle VLAN ID
             if vlan_settings:
-                wan_device = WanUci._update_vlan_id(backend, wan_device, vlan_settings)
+                wan_device = set_wan_vlans(backend, vlan_settings["vlans"])
 
             if qos:
                 try:
@@ -338,12 +646,9 @@ class WanUci:
                     backend.set_option("sqm", WanUci._LNAME, "enabled", store_bool(qos["enabled"]))
                 except UciException:
                     logger.error("Unable to create sqm record for WAN")
-            elif vlan_settings and section_exists(backend.read("sqm"), "sqm", WanUci._LNAME):
-                # keep the existing sqm record bound to the device that actually carries the traffic
-                try:
-                    backend.set_option("sqm", WanUci._LNAME, "interface", wan_device)
-                except UciException:
-                    logger.error("Unable to update sqm interface for WAN")
+            if vlan_settings:
+                # the record is bound to the device that carries the traffic even when qos is not in the request
+                update_sqm_wan_interface(backend, wan_device)
         # update wizard passed in foris web (best effort)
         try:
             from foris_controller_backends.web import WebUciCommands
@@ -354,32 +659,7 @@ class WanUci:
 
         MaintainCommands().restart_network()
 
-        return True
-
-    @staticmethod
-    def _update_vlan_id(backend: UciBackend, wan_device: str, vlan_settings: dict) -> str:
-        """Update VLAN ID of WAN interface.
-
-        :returns: name of the wan device after the update (e.g. eth0.100, or eth0 when VLAN is disabled)
-        """
-        # Strip the vlan id from device and reuse only the base device
-        # E.g.: eth0.100 => eth0
-        base_wan_device = wan_device.split(".", maxsplit=1)[0]
-
-        try:
-            if vlan_settings.get("enabled"):
-                wan_dev_with_vlan_id = f"{base_wan_device}.{vlan_settings['vlan_id']}"
-                backend.set_option("network", "wan", "device", wan_dev_with_vlan_id)
-                backend.set_option("network", "dev_wan", "name", wan_dev_with_vlan_id)
-                return wan_dev_with_vlan_id
-            else:
-                # clear the vlan id
-                backend.set_option("network", "wan", "device", base_wan_device)
-                backend.set_option("network", "dev_wan", "name", base_wan_device)
-                return base_wan_device
-        except UciException:
-            logger.error("Failed to change VLAN ID for WAN device '%s'.", base_wan_device)
-        return wan_device
+        return {"result": True}
 
     def update_unconfigured_wan_to_default(self) -> bool:
         """
@@ -513,6 +793,8 @@ class WanStatusCommands(BaseCmdLine, BaseFile):
 
     def get_status(self):
         """network info enriched by DUID"""
+        from foris_controller_backends.networks import NetworksCmd
+
         if not (network_info := NetworksCmd().get_network_info("wan")):
             logger.error("Failed to obtain network info for wan")
             raise GenericError("Failed to obtain network info")

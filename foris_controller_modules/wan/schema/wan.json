@@ -16,26 +16,50 @@
             },
             "additionalProperties": false
         },
-        "vlan_settings": {
-            "oneOf": [
-                {
-                    "type": "object",
-                    "properties": {
-                        "enabled": {"enum": [true]},
-                        "vlan_id": {"$ref": "#/definitions/vlan_id"}
-                    },
-                    "additionalProperties": false,
-                    "required": ["enabled", "vlan_id"]
-                },
-                {
-                    "type": "object",
-                    "properties": {
-                        "enabled": {"enum": [false]}
-                    },
-                    "additionalProperties": false,
-                    "required": ["enabled"]
-                }
-            ]
+        "wan_vlan_default": {
+            "description": "The VLAN used by the wan interface. It is untagged when vlan_id is missing.",
+            "type": "object",
+            "properties": {
+                "interface": {"type": "string", "minLength": 1},
+                "vlan_id": {"$ref": "#/definitions/vlan_id"},
+                "default": {"enum": [true]}
+            },
+            "additionalProperties": false,
+            "required": ["interface", "default"]
+        },
+        "wan_vlan_extra": {
+            "description": "Additional VLAN, it creates an unconfigured interface.",
+            "type": "object",
+            "properties": {
+                "interface": {"type": "string", "minLength": 1},
+                "vlan_id": {"$ref": "#/definitions/vlan_id"}
+            },
+            "additionalProperties": false,
+            "required": ["interface", "vlan_id"]
+        },
+        "wan_vlans": {
+            "description": "The first item is the default VLAN (exactly one), the rest are additional VLANs. It is empty only when no ethernet port is assigned to wan.",
+            "type": "array",
+            "items": [{"$ref": "#/definitions/wan_vlan_default"}],
+            "additionalItems": {"$ref": "#/definitions/wan_vlan_extra"},
+            "uniqueItems": true
+        },
+        "wan_vlan_settings_get": {
+            "type": "object",
+            "properties": {
+                "available_interfaces": {"type": "array", "items": {"type": "string", "minLength": 1}},
+                "vlans": {"$ref": "#/definitions/wan_vlans"}
+            },
+            "additionalProperties": false,
+            "required": ["available_interfaces", "vlans"]
+        },
+        "wan_vlan_settings_set": {
+            "type": "object",
+            "properties": {
+                "vlans": {"allOf": [{"$ref": "#/definitions/wan_vlans"}, {"minItems": 1}]}
+            },
+            "additionalProperties": false,
+            "required": ["vlans"]
         },
         "wan_type": {
             "allOf": [
@@ -188,7 +212,7 @@
                         "mac_settings": {"$ref": "#/definitions/mac_address_get"},
                         "interface_count": {"type": "integer", "minimum": 0},
                         "interface_up_count": {"type": "integer", "minimum": 0},
-                        "vlan_settings": {"$ref": "#/definitions/vlan_settings"},
+                        "vlan_settings": {"$ref": "#/definitions/wan_vlan_settings_get"},
                         "qos": {"$ref": "#/definitions/qos_get"}
                     },
                     "additionalProperties": false,
@@ -210,7 +234,7 @@
                         "wan_settings": {"$ref": "#/definitions/wan_settings"},
                         "wan6_settings": {"$ref": "#/definitions/wan6_settings"},
                         "mac_settings": {"$ref": "#/definitions/mac_address_set"},
-                        "vlan_settings": {"$ref": "#/definitions/vlan_settings"},
+                        "vlan_settings": {"$ref": "#/definitions/wan_vlan_settings_set"},
                         "qos": {"$ref": "#/definitions/qos_set"}
                     },
                     "additionalProperties": false,
@@ -228,7 +252,8 @@
                 "data": {
                     "type": "object",
                     "properties": {
-                        "result": {"type": "boolean"}
+                        "result": {"type": "boolean"},
+                        "reason": {"$ref": "#/definitions/vlan_update_reasons"}
                     },
                     "additionalProperties": false,
                     "required": ["result"]

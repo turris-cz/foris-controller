@@ -49,11 +49,10 @@ class OpenwrtWanHandler(Handler, BaseOpenwrtHandler):
         :param new_settings: new settings dictionary
         :type new_settings: dict
 
-        :return: True if update passes
-        :rtype: boolean
+        :return: {"result": True} if update passes, {"result": False, "reason": [...]} otherwise
+        :rtype: dict
         """
-        self.uci.update_settings(**new_settings)
-        return True
+        return self.uci.update_settings(**new_settings)
 
     @logger_wrapper(logger)
     def connection_test_trigger(self, test_kinds, notify_function, exit_notify_function, reset_notify_function):

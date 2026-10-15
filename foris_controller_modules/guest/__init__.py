@@ -40,7 +40,7 @@ class GuestModule(BaseModule):
         """Updates guest settings
         :param data: new guest settings
         :type data: dict
-        :returns: result of the update {'result': True/False}
+        :returns: result of the update {'result': True} or {'result': False, 'reason': [...]}
         :rtype: dict
         """
         if (
@@ -48,12 +48,12 @@ class GuestModule(BaseModule):
             and data["dhcp"]["enabled"]
             and not check_dynamic_ranges(data["ip"], data["netmask"], data["dhcp"]["start"], data["dhcp"]["limit"])
         ):
-            res = False
+            res = {"result": False}
         else:
             res = self.handler.update_settings(data)
-            if res:
+            if res["result"]:
                 self.notify("update_settings", data)
-        return {"result": res}
+        return res
 
 
 @wrap_required_functions(["get_settings", "update_settings"])

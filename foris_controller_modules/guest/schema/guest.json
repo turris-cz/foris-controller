@@ -9,9 +9,10 @@
                 "dhcp": {"$ref": "#/definitions/dhcp_settings_get"},
                 "qos": {"$ref": "#/definitions/qos_get"},
                 "interface_count": {"type": "integer", "minimum": 0},
-                "interface_up_count": {"type": "integer", "minimum": 0}
+                "interface_up_count": {"type": "integer", "minimum": 0},
+                "vlan_settings": {"$ref": "#/definitions/vlan_settings_get"}
             },
-            "required": ["enabled", "ip", "netmask", "dhcp", "interface_count"],
+            "required": ["enabled", "ip", "netmask", "dhcp", "interface_count", "vlan_settings"],
             "additionalProperties": false
         },
         "guest_network_set": {
@@ -23,7 +24,8 @@
                         "ip": { "format": "ipv4", "description": "router IP in guest network"},
                         "netmask": { "format": "ipv4netmask", "type": "string" },
                         "dhcp": {"$ref": "#/definitions/dhcp_settings_set"},
-                        "qos": {"$ref": "#/definitions/qos_set"}
+                        "qos": {"$ref": "#/definitions/qos_set"},
+                        "vlan_settings": {"$ref": "#/definitions/vlan_settings_set"}
                     },
                     "required": ["enabled", "ip", "netmask", "qos", "dhcp"],
                     "additionalProperties": false
@@ -31,7 +33,8 @@
                 {
                     "type": "object",
                     "properties": {
-                        "enabled": {"enum": [false]}
+                        "enabled": {"enum": [false]},
+                        "vlan_settings": {"$ref": "#/definitions/vlan_settings_set"}
                     },
                     "required": ["enabled"],
                     "additionalProperties": false
@@ -79,7 +82,8 @@
                 "data": {
                     "type": "object",
                     "properties": {
-                        "result": {"type": "boolean"}
+                        "result": {"type": "boolean"},
+                        "reason": {"$ref": "#/definitions/vlan_update_reasons"}
                     },
                     "additionalProperties": false,
                     "required": ["result"]

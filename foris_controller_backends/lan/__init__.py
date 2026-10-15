@@ -30,6 +30,12 @@ from foris_controller_backends.files import BaseFile, path_exists
 from foris_controller_backends.maintain import MaintainCommands
 from foris_controller_backends.services import OpenwrtServices
 from foris_controller_backends.ubus import UbusBackend
+from foris_controller_backends.wan import (
+    available_interfaces,
+    get_vlans,
+    set_bridge_vlans,
+    validate_vlans,
+)
 from foris_controller_backends.uci import (
     UciBackend,
     get_option_named,
@@ -371,6 +377,10 @@ class LanUci:
             "interface_count": NetworksUci.get_interface_count(network_data, wireless_data, "lan"),
             "interface_up_count": NetworksUci.get_interface_count(network_data, wireless_data, "lan", True),
             "qos": qos,
+            "vlan_settings": {
+                "available_interfaces": available_interfaces("lan"),
+                "vlans": get_vlans(network_data, "lan"),
+            },
         }
 
         # quick hack for shield redirect to 192.168.1.1
@@ -420,7 +430,9 @@ class LanUci:
         if lan_redirect_exists:
             backend.set_option("firewall", "redirect_192_168_1_1", "enabled", store_bool(enabled))
 
-    def update_settings(self, mode, mode_managed=None, mode_unmanaged=None, lan_redirect=None, qos=None):
+    def update_settings(
+        self, mode, mode_managed=None, mode_unmanaged=None, lan_redirect=None, qos=None, vlan_settings=None
+    ) -> dict:
         """Updates the lan settings in uci
 
         :param mode: lan setting mode managed/unmanaged
@@ -431,11 +443,20 @@ class LanUci:
         :type mode_unmanaged: dict
         :param qos: {'download': ..., 'enabled': False/True, 'upload': ...}
         :type qos: dict
+        :param vlan_settings: {"vlans": [{"interface": "lan1", "vlan_id": 20}]}
+        :type vlan_settings: dict
+        :returns: {"result": True} if update passes, {"result": False, "reason": [...]} when the VLANs are not valid
         """
+
+        if vlan_settings and (reasons := validate_vlans(vlan_settings["vlans"], available_interfaces("lan"))):
+            return {"result": False, "reason": reasons}
 
         with UciBackend() as backend:
             backend.add_section("network", "interface", "lan")
             backend.set_option("network", "lan", "_turris_mode", mode)
+
+            if vlan_settings:
+                set_bridge_vlans(backend, "lan", vlan_settings["vlans"])
 
             if lan_redirect is not None:
                 LanUci._store_lan_redirect(backend, lan_redirect)
@@ -548,7 +569,7 @@ class LanUci:
 
         MaintainCommands().restart_network()
 
-        return True
+        return {"result": True}
 
     @staticmethod
     def in_range(ip: str, start_ip: str, start: int, limit: int) -> bool:

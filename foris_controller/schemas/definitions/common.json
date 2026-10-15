@@ -319,6 +319,47 @@
         "vlan_id": {
             "type": "integer", "minimum": 1, "maximum": 4094,
             "description": "Disregard the reserved VLAN ids 0 and 4095 (see IEEE 802.1Q-2005)."
+        },
+        "vlan_entry": {
+            "type": "object",
+            "properties": {
+                "interface": {"type": "string", "minLength": 1},
+                "vlan_id": {"$ref": "#/definitions/vlan_id"}
+            },
+            "additionalProperties": false,
+            "required": ["interface", "vlan_id"]
+        },
+        "vlan_settings_get": {
+            "description": "VLANs tagged on the interfaces which belong (untagged) to the network",
+            "type": "object",
+            "properties": {
+                "available_interfaces": {"type": "array", "items": {"type": "string", "minLength": 1}},
+                "vlans": {"type": "array", "items": {"$ref": "#/definitions/vlan_entry"}, "uniqueItems": true}
+            },
+            "additionalProperties": false,
+            "required": ["available_interfaces", "vlans"]
+        },
+        "vlan_update_reasons": {
+            "description": "Why the VLAN settings were refused (the update was not performed).",
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "msg": {"enum": ["interface-not-available", "vlan-duplicate"]},
+                    "interface": {"type": "string", "minLength": 1},
+                    "vlan_id": {"$ref": "#/definitions/vlan_id"}
+                },
+                "additionalProperties": false,
+                "required": ["msg", "interface"]
+            }
+        },
+        "vlan_settings_set": {
+            "type": "object",
+            "properties": {
+                "vlans": {"type": "array", "items": {"$ref": "#/definitions/vlan_entry"}, "uniqueItems": true}
+            },
+            "additionalProperties": false,
+            "required": ["vlans"]
         }
     }
 }

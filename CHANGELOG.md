@@ -4,11 +4,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [unreleased]
+### Changed
+- **breaking** wan: `vlan_settings` has a new format in `get_settings` and `update_settings`:
+  `{"available_interfaces": [...], "vlans": [{"interface": "eth2", "vlan_id": 848, "default": true}, ...]}`
+  (only `vlans` in the request). The first VLAN is the default one (used by the `wan` interface,
+  untagged when it has no `vlan_id`), other VLANs have to be tagged and create unconfigured interfaces
+  (`proto 'none'`). The structure is checked by the json schema.
+- VLANs are stored as explicit `8021q` device sections in `/etc/config/network` (`vlan_<iface>_<vid>`),
+  the physical port stays in `dev_wan`. Config with the implicit device name (`eth2.100`) is still read
+  and rewritten on update.
+
 ### Fixed
 - wifi: alter htmodes filter for 2G bands
+- wan: sqm interface follows the wan device when VLAN is changed
+- networks: wan port with VLAN is not reported as unassigned port anymore
 
 ### Added
+- wan, lan, guest: `update_settings` reply contains `reason` (`interface-not-available`, `vlan-duplicate`,
+  with the `interface` and `vlan_id`) when the VLANs were refused
 - about: `uptime` (seconds since boot) in the `about.get` reply
+- lan, guest: `vlan_settings` (`available_interfaces`, `vlans`) in `get_settings`, optional `vlan_settings`
+  (`vlans`) in `update_settings` to tag VLANs on the ports of the network (VLANs are added to the bridge)
+- networks: VLANs of ports which stay in a network are kept on `update_settings`, VLANs of ports
+  moved to another network are removed
 
 ## [7.0.1] - 2026-08-27
 ### Fixed

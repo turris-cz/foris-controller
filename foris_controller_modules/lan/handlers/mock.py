@@ -24,6 +24,7 @@ import typing
 
 from foris_controller.handler_base import BaseMockHandler
 from foris_controller.utils import logger_wrapper
+from foris_controller_backends.wan import validate_vlans
 
 from .. import Handler
 
@@ -93,7 +94,17 @@ class MockLanHandler(Handler, BaseMockHandler):
 
     lan_redirect = True
 
+    vlans: list[dict] = []
+
     forwarding = []
+
+    @staticmethod
+    def _available_interfaces() -> list[str]:
+        from foris_controller_modules.networks.handlers.mock import (
+            MockNetworksHandler,
+        )
+
+        return [e["id"] for e in MockNetworksHandler.networks["lan"] if e["type"] == "eth"]
 
     @logger_wrapper(logger)
     def get_settings(self):
@@ -123,15 +134,25 @@ class MockLanHandler(Handler, BaseMockHandler):
             "interface_up_count": len([e for e in MockNetworksHandler.networks["lan"] if e["state"] == "up"]),
             "lan_redirect": MockLanHandler.lan_redirect,
             "qos": MockLanHandler.qos,
+            "vlan_settings": {
+                "available_interfaces": MockLanHandler._available_interfaces(),
+                "vlans": copy.deepcopy(MockLanHandler.vlans),
+            },
         }
         return result
 
     @logger_wrapper(logger)
     def update_settings(self, new_settings: dict):
         """Mocks updates current lan settings
-        :returns: True if update passes
-        :rtype: bool
+        :returns: {"result": True} if update passes, {"result": False, "reason": [...]} otherwise
+        :rtype: dict
         """
+
+        if "vlan_settings" in new_settings:
+            vlans = new_settings["vlan_settings"]["vlans"]
+            if reasons := validate_vlans(vlans, MockLanHandler._available_interfaces()):
+                return {"result": False, "reason": reasons}
+            MockLanHandler.vlans = copy.deepcopy(vlans)
 
         if "lan_redirect" in new_settings:
             MockLanHandler.lan_redirect = new_settings["lan_redirect"]
@@ -188,7 +209,7 @@ class MockLanHandler(Handler, BaseMockHandler):
                 pass
 
         MockLanHandler.guide_set.set(True)
-        return True
+        return {"result": True}
 
     @staticmethod
     def in_range(ip: str, router_ip: str, start: int, limit: int) -> bool:

@@ -17,10 +17,12 @@
 # Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 #
 
+import copy
 import logging
 
 from foris_controller.handler_base import BaseMockHandler
 from foris_controller.utils import logger_wrapper
+from foris_controller_backends.wan import validate_vlans
 
 from .. import Handler
 
@@ -56,6 +58,13 @@ class MockGuestHandler(Handler, BaseMockHandler):
         ],
     }
     qos = {"enabled": False, "download": 1200, "upload": 1200}
+    vlans: list[dict] = []
+
+    @staticmethod
+    def _available_interfaces() -> list[str]:
+        from foris_controller_modules.networks.handlers.mock import MockNetworksHandler
+
+        return [e["id"] for e in MockNetworksHandler.networks["guest"] if e["type"] == "eth"]
 
     @logger_wrapper(logger)
     def get_settings(self):
@@ -74,15 +83,25 @@ class MockGuestHandler(Handler, BaseMockHandler):
             "qos": MockGuestHandler.qos,
             "interface_count": len(MockNetworksHandler.networks["guest"]),
             "interface_up_count": len([e for e in MockNetworksHandler.networks["guest"] if e["state"] == "up"]),
+            "vlan_settings": {
+                "available_interfaces": MockGuestHandler._available_interfaces(),
+                "vlans": copy.deepcopy(MockGuestHandler.vlans),
+            },
         }
         return result
 
     @logger_wrapper(logger)
     def update_settings(self, new_settings):
         """Mocks updates current guest settings
-        :returns: True if update passes
-        :rtype: bool
+        :returns: {"result": True} if update passes, {"result": False, "reason": [...]} otherwise
+        :rtype: dict
         """
+
+        if "vlan_settings" in new_settings:
+            vlans = new_settings["vlan_settings"]["vlans"]
+            if reasons := validate_vlans(vlans, MockGuestHandler._available_interfaces()):
+                return {"result": False, "reason": reasons}
+            MockGuestHandler.vlans = copy.deepcopy(vlans)
 
         MockGuestHandler.enabled = new_settings["enabled"]
         if MockGuestHandler.enabled:
@@ -99,4 +118,4 @@ class MockGuestHandler(Handler, BaseMockHandler):
                 MockGuestHandler.qos["download"] = new_settings["qos"]["download"]
                 MockGuestHandler.qos["upload"] = new_settings["qos"]["upload"]
 
-        return True
+        return {"result": True}

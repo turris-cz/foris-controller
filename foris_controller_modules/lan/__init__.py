@@ -37,7 +37,7 @@ class LanModule(BaseModule):
     def action_update_settings(self, data: dict) -> dict:
         """Updates lan settings
         :param data: new lan settings
-        :returns: result of the update {'result': True/False}
+        :returns: result of the update {'result': True} or {'result': False, 'reason': [...]}
         """
         if (
             data["mode"] == "managed"
@@ -49,12 +49,12 @@ class LanModule(BaseModule):
                 data["mode_managed"]["dhcp"]["limit"],
             )
         ):
-            res = False
+            res = {"result": False}
         else:
             res = self.handler.update_settings(data)
-            if res:
+            if res["result"]:
                 self.notify("update_settings", data)
-        return {"result": res}
+        return res
 
     def action_set_dhcp_client(self, data: dict) -> dict:
         """Set configuration of a single dhcp client

@@ -28,6 +28,15 @@ from foris_controller_backends.about import SystemInfoFiles
 from foris_controller_backends.cmdline import BaseCmdLine
 from foris_controller_backends.guest import GuestUci
 from foris_controller_backends.maintain import MaintainCommands
+from foris_controller_backends.wan import (
+    get_vlans,
+    parse_vlan_device,
+    remove_vlan_device,
+    set_bridge_vlans,
+    set_wan_vlans,
+    update_sqm_wan_interface,
+    vlan_device_name,
+)
 from foris_controller_backends.uci import (
     UciBackend,
     get_option_named,
@@ -69,6 +78,11 @@ class NetworksUci:
         device = get_option_named(data, "network", section, "device", "")
 
         ports = get_option_named(data, "network", device.replace("-", "_"), "ports", [])
+        ports = ports if isinstance(ports, (list, tuple)) else [ports]
+        # VLAN devices are added to the bridge by lan/guest/wan modules, they are not ports of the network
+        ports = [e for e in ports if parse_vlan_device(data, e)[1] is None]
+        # wan device with VLAN ID (e.g. eth2.100) belongs to the base port (eth2)
+        device = parse_vlan_device(data, device)[0]
 
         # by default migrated "br-lan" and "br-guest_turris" is anonymous
         if section in ("lan", "guest_turris") and not ports and not interfaces:
@@ -116,7 +130,8 @@ class NetworksUci:
         or just be there from default configuration.
         """
         devs = get_sections_by_type(uci_data, "network", "device")
-        bridge = [dev for dev in devs if dev["name"].startswith("cfg") and dev["data"].get("name") == f"br-{section}"]
+        names = {f"br-{section}", f"br-{section.replace('_', '-')}"}  # e.g. br-lan, br-guest-turris
+        bridge = [dev for dev in devs if dev["name"].startswith("cfg") and dev["data"].get("name") in names]
 
         if not bridge:
             logger.debug("No anonymous section 'br-%s' found among network devices.", section)
@@ -296,6 +311,7 @@ class NetworksUci:
             else:
                 config_interfaces = get_option_named(network_data, "network", network_name, "device", [])
         config_interfaces = config_interfaces if isinstance(config_interfaces, (list, tuple)) else [config_interfaces]
+        config_interfaces = [parse_vlan_device(network_data, e)[0] for e in config_interfaces]
         return len(set(hw_interfaces).intersection(config_interfaces)) + wifi_iface_count
 
     def _find_enabled_wireless_networks(self, wireless_data: dict, record: dict) -> NetworkAndSSIDs:
@@ -308,6 +324,9 @@ class NetworksUci:
 
         Return list of tuples (network, SSID) or empty list if nothing is found.
         """
+        if "wireless" not in wireless_data:
+            return []  # wireless config missing, nothing is configured
+
         ifname = record["id"]
 
         # try to matched based on ifname
@@ -449,11 +468,24 @@ class NetworksUci:
             net = convert_network_name(net)
             backend.replace_list("network", f"br_{net}", "ports", ifs)
 
+        def _vlans_to_keep(data, net: str, ifs: list[str]) -> tuple[list[dict], list[dict]]:
+            """Split VLANs of the network to those which stay (their port is still in the network) and the rest"""
+            current = get_vlans(data, net)
+            return [e for e in current if e["interface"] in ifs], [e for e in current if e["interface"] not in ifs]
+
+        def _restore_vlans(backend: UciBackend, net: str, keep: list[dict], dropped: list[dict]):
+            """Put VLAN devices back to the bridge (setting ports replaced them) and remove the dropped ones"""
+            set_bridge_vlans(backend, net, keep)
+            for vlan in dropped:
+                remove_vlan_device(backend, vlan_device_name(vlan["interface"], vlan["vlan_id"]))
+
         with UciBackend() as backend:
             # enable guest
             GuestUci.enable_guest_network(backend)
             data = backend.read("network")
+            keep, dropped = _vlans_to_keep(data, "guest", guest_ifs)
             _set_bridge_ports(backend, "guest", guest_ifs)
+            _restore_vlans(backend, "guest", keep, dropped)
 
             for net, ifs in zip(("wan", "lan"), (wan_ifs, lan_ifs)):
                 # determine old config and delete it's keys and values
@@ -479,13 +511,23 @@ class NetworksUci:
                 # new configuration
                 if len(ifs) > 1 or net == "lan":
                     # more than one interface should have been used with bridge device
+                    keep, dropped = _vlans_to_keep(data, net, ifs) if net == "lan" else ([], [])
                     if section_exists(data, "network", f"br_{net}"):
                         # bridge already exists
                         _set_bridge_ports(backend, net, ifs)
                     else:
                         _create_bridge(backend, net, ifs, mac)
+                    if net == "lan":
+                        _restore_vlans(backend, net, keep, dropped)
                 else:
+                    old_wan_vlans = get_vlans(data, "wan") if net == "wan" else []
                     _del_bridge(backend, data, net, ifs)
+                    if net == "wan":
+                        # keep wan VLANs of the port which stays on wan
+                        wan_vlans = [e for e in old_wan_vlans if ifs and e["interface"] == ifs[0]]
+                        if ifs and not any(e.get("default") for e in wan_vlans):
+                            wan_vlans = [{"interface": ifs[0], "default": True}] + wan_vlans
+                        update_sqm_wan_interface(backend, set_wan_vlans(backend, wan_vlans, old_wan_vlans))
 
             def set_firewall_rule(name, enabled, port):
                 # update firewall rules

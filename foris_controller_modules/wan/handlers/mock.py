@@ -23,6 +23,7 @@ import random
 
 from foris_controller.handler_base import BaseMockHandler
 from foris_controller.utils import logger_wrapper
+from foris_controller_backends.wan import validate_vlans
 
 from .. import Handler
 
@@ -51,7 +52,15 @@ class MockWanHandler(Handler, BaseMockHandler):
     test_id_set = set()
     mac_address = _HARDWARE_MAC_ADDRESS
     qos = {"enabled": False, "upload": 1024, "download": 1024}
-    vlan_settings = {"enabled": False}
+    vlans = None  # None means the default (untagged) vlan on the first available interface
+
+    @staticmethod
+    def _available_interfaces() -> list[str]:
+        from foris_controller_modules.networks.handlers.mock import (
+            MockNetworksHandler,
+        )
+
+        return [e["id"] for e in MockNetworksHandler.networks["wan"] if e["type"] == "eth"]
 
     def _cleanup(self):
         self.wan_type = "dhcp"
@@ -89,6 +98,7 @@ class MockWanHandler(Handler, BaseMockHandler):
             MockNetworksHandler,
         )
 
+        available = self._available_interfaces()
         res = {
             "wan_settings": {"wan_type": self.wan_type},
             "wan6_settings": {"wan6_type": self.wan6_type},
@@ -96,7 +106,12 @@ class MockWanHandler(Handler, BaseMockHandler):
             "interface_count": len(MockNetworksHandler.networks["wan"]),
             "interface_up_count": len([e for e in MockNetworksHandler.networks["wan"] if e["state"] == "up"]),
             "qos": self.qos,
-            "vlan_settings": self.vlan_settings,
+            "vlan_settings": {
+                "available_interfaces": available,
+                "vlans": copy.deepcopy(self.vlans)
+                if self.vlans
+                else ([{"interface": available[0], "default": True}] if available else []),
+            },
         }
         if self.wan_type == "dhcp":
             if self.wan_dhcp["hostname"]:
@@ -147,9 +162,13 @@ class MockWanHandler(Handler, BaseMockHandler):
     @logger_wrapper(logger)
     def update_settings(self, new_settings):
         """Mocks updates current wan settings
-        :returns: True if update passes
-        :rtype: bool
+        :returns: {"result": True} if update passes, {"result": False, "reason": [...]} otherwise
+        :rtype: dict
         """
+        vlan_settings = new_settings.get("vlan_settings")
+        if vlan_settings and (reasons := validate_vlans(vlan_settings["vlans"], self._available_interfaces())):
+            return {"result": False, "reason": reasons}
+
         self._cleanup()
         self.wan_type = new_settings["wan_settings"]["wan_type"]
         if self.wan_type == "dhcp":
@@ -186,18 +205,12 @@ class MockWanHandler(Handler, BaseMockHandler):
             else:
                 self.qos = new_settings["qos"]
 
-        vlan_settings = new_settings.get("vlan_settings")
         if vlan_settings:
-            if vlan_settings["enabled"]:
-                self.vlan_settings["enabled"] = True
-                self.vlan_settings["vlan_id"] = vlan_settings["vlan_id"]
-            else:
-                self.vlan_settings["enabled"] = False
-                del self.vlan_settings["vlan_id"]
+            self.vlans = copy.deepcopy(vlan_settings["vlans"])
 
         MockWanHandler.guide_set.set(True)
 
-        return True
+        return {"result": True}
 
     @logger_wrapper(logger)
     def connection_test_trigger(self, test_kinds, notify_function, exit_notify_function, reset_notify_function):

@@ -21,6 +21,14 @@ import os
 
 import pytest
 from foris_controller_testtools.fixtures import UCI_CONFIG_DIR_PATH
+from .helpers.common import (
+    get_network_ports,
+    get_uci_backend_data,
+    get_vlan_settings,
+    query_infrastructure,
+    set_network_ports,
+    update_vlans,
+)
 from foris_controller_testtools.utils import (
     TURRISHW_ROOT,
     get_uci_module,
@@ -41,6 +49,18 @@ def test_get_settings(uci_configs_init, fix_mox_wan, infrastructure, device, tur
     assert "errors" not in res.keys()
     assert res["data"].keys() == {"device", "networks", "firewall"}
     assert set(res["data"]["firewall"]) == {"ssh_on_wan", "http_on_wan", "https_on_wan"}
+
+
+@pytest.mark.only_backends(["openwrt"])
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+def test_get_settings_missing_wireless(uci_configs_init, infrastructure, device, turris_os_version):
+    """Wifi interfaces are reported as not assigned when the wireless config is missing"""
+    prepare_turrishw_root(device, turris_os_version)
+    os.unlink(os.path.join(uci_configs_init[0], "wireless"))
+
+    res = infrastructure.process_message({"module": "networks", "action": "get_settings", "kind": "request"})
+    assert "errors" not in res.keys()
+    assert [e for e in res["data"]["networks"]["none"] if e["type"] == "wifi"]
 
 
 @pytest.mark.only_backends(["openwrt"])
@@ -878,3 +898,168 @@ def test_one_lan_does_not_break(
     assert uci.get_option_named(data, "network", "lan", "device") == "br-lan"
     # assert lan has only one interface
     assert len(uci.get_option_named(data, "network", "br_lan", "ports")) == 1
+
+
+LAN_REQUEST = {
+    "mode": "managed",
+    "mode_managed": {"router_ip": "192.168.5.8", "netmask": "255.255.255.0", "dhcp": {"enabled": False}},
+}
+WAN_REQUEST = {
+    "wan_settings": {"wan_type": "dhcp", "wan_dhcp": {}},
+    "wan6_settings": {"wan6_type": "none"},
+    "mac_settings": {"custom_mac_enabled": False},
+}
+
+
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+@pytest.mark.only_backends(["openwrt"])
+def test_get_settings_with_vlans_openwrt(
+    uci_configs_init, infrastructure, network_restart_command, lan_dnsmasq_files, device, turris_os_version
+):
+    """Ports with VLANs are still reported in their networks, VLAN devices are not reported as ports."""
+    prepare_turrishw_root(device, turris_os_version)
+
+    before = get_network_ports(infrastructure)
+    lan_port = before["lan"][0]
+    wan_port = before["wan"][0]
+
+    update_vlans(infrastructure, "lan", LAN_REQUEST, [{"interface": lan_port, "vlan_id": 20}])
+    update_vlans(
+        infrastructure,
+        "wan",
+        WAN_REQUEST,
+        [{"interface": wan_port, "vlan_id": 848, "default": True}, {"interface": wan_port, "vlan_id": 4}],
+    )
+
+    assert get_network_ports(infrastructure) == before
+
+    res = infrastructure.process_message({"module": "networks", "action": "get_settings", "kind": "request"})
+    assert [e["id"] for e in res["data"]["networks"]["wan"]] == [wan_port]
+
+
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+@pytest.mark.only_backends(["openwrt"])
+def test_update_settings_keeps_vlans_openwrt(
+    uci_configs_init,
+    init_script_result,
+    infrastructure,
+    network_restart_command,
+    lan_dnsmasq_files,
+    device,
+    turris_os_version,
+):
+    """networks.update_settings keeps VLANs of ports which stay in the network and drops the others."""
+    prepare_turrishw_root(device, turris_os_version)
+    uci = get_uci_module(infrastructure.name)
+
+    ports = get_network_ports(infrastructure)
+    wan_port = ports["wan"][0]
+    stay, moved = ports["lan"][0], ports["lan"][1]
+
+    # VLANs on two lan ports and wan VLANs are set
+    update_vlans(
+        infrastructure,
+        "lan",
+        LAN_REQUEST,
+        [{"interface": stay, "vlan_id": 20}, {"interface": moved, "vlan_id": 30}],
+    )
+    wan_vlans = [{"interface": wan_port, "vlan_id": 848, "default": True}, {"interface": wan_port, "vlan_id": 4}]
+    update_vlans(infrastructure, "wan", WAN_REQUEST, wan_vlans)
+
+    # Ports are reassigned, one lan port with VLAN stays in lan, the other is moved to guest
+    lan = [e for e in ports["lan"] if e != moved]
+    set_network_ports(infrastructure, [wan_port], lan, ports["guest"] + [moved], ports["none"])
+
+    assert get_vlan_settings(infrastructure, "lan")["vlans"] == [{"interface": stay, "vlan_id": 20}]
+    assert get_vlan_settings(infrastructure, "guest")["vlans"] == []
+    assert get_vlan_settings(infrastructure, "wan")["vlans"] == wan_vlans
+    data = get_uci_backend_data(uci)
+    assert uci.get_option_named(data, "network", "br_lan", "ports") == lan + [f"{stay}.20"]
+    assert uci.get_option_named(data, "network", "br_guest_turris", "ports") == ports["guest"] + [moved]
+    assert not uci.section_exists(data, "network", f"vlan_{moved}_30")
+    assert uci.section_exists(data, "network", f"vlan_{stay}_20")
+    assert uci.get_option_named(data, "network", "wan", "device") == f"{wan_port}.848"
+
+    # Wan port is changed -> wan VLANs are reset
+    new_wan = lan[-1]
+    set_network_ports(infrastructure, [new_wan], [e for e in lan if e != new_wan] + [wan_port], [moved], ports["none"])
+    assert get_vlan_settings(infrastructure, "wan")["vlans"] == [{"interface": new_wan, "default": True}]
+    data = get_uci_backend_data(uci)
+    assert uci.get_option_named(data, "network", "wan", "device") == new_wan
+    assert not uci.section_exists(data, "network", f"vlan_{wan_port}_848")
+    assert not uci.section_exists(data, "network", f"vlan_{wan_port}_4")
+    assert not uci.section_exists(data, "network", f"wan_{wan_port}_4")
+
+
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+@pytest.mark.only_backends(["openwrt"])
+def test_update_settings_empty_wan_removes_vlans_openwrt(
+    uci_configs_init,
+    init_script_result,
+    infrastructure,
+    network_restart_command,
+    lan_dnsmasq_files,
+    device,
+    turris_os_version,
+):
+    """Wan VLANs are cleaned up when the wan port is removed and wan settings can still be read."""
+    prepare_turrishw_root(device, turris_os_version)
+    uci = get_uci_module(infrastructure.name)
+
+    ports = get_network_ports(infrastructure)
+    wan_port = ports["wan"][0]
+    update_vlans(
+        infrastructure,
+        "wan",
+        WAN_REQUEST,
+        [{"interface": wan_port, "vlan_id": 848, "default": True}, {"interface": wan_port, "vlan_id": 4}],
+    )
+
+    set_network_ports(infrastructure, [], ports["lan"], ports["guest"], ports["none"] + [wan_port])
+
+    data = get_uci_backend_data(uci)
+    assert not uci.section_exists(data, "network", f"vlan_{wan_port}_848")
+    assert not uci.section_exists(data, "network", f"vlan_{wan_port}_4")
+    assert not uci.section_exists(data, "network", f"wan_{wan_port}_4")
+    assert get_vlan_settings(infrastructure, "wan") == {"available_interfaces": [], "vlans": []}
+
+    # wan settings can be saved even though wan has no device
+    res = query_infrastructure(
+        infrastructure, {"module": "wan", "action": "update_settings", "kind": "request", "data": WAN_REQUEST}
+    )
+    assert res["data"] == {"result": True}
+
+
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+@pytest.mark.only_backends(["openwrt"])
+def test_update_settings_sqm_follows_wan_device_openwrt(
+    uci_configs_init,
+    init_script_result,
+    infrastructure,
+    network_restart_command,
+    lan_dnsmasq_files,
+    device,
+    turris_os_version,
+):
+    """SQM stays bound to the device used by the wan interface when the wan port is changed."""
+    prepare_turrishw_root(device, turris_os_version)
+    uci = get_uci_module(infrastructure.name)
+
+    def sqm_interface():
+        return uci.get_option_named(get_uci_backend_data(uci), "sqm", "wan_limit_turris", "interface")
+
+    ports = get_network_ports(infrastructure)
+    wan_port, new_wan = ports["wan"][0], ports["lan"][-1]
+    qos = {"enabled": True, "upload": 2048, "download": 512}
+    update_vlans(
+        infrastructure,
+        "wan",
+        {**WAN_REQUEST, "qos": qos},
+        [{"interface": wan_port, "vlan_id": 848, "default": True}],
+    )
+    assert sqm_interface() == f"{wan_port}.848"
+
+    # Wan port is replaced, VLANs are reset
+    lan = [e for e in ports["lan"] if e != new_wan] + [wan_port]
+    set_network_ports(infrastructure, [new_wan], lan, ports["guest"], ports["none"])
+    assert sqm_interface() == new_wan

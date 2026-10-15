@@ -28,9 +28,19 @@ from foris_controller_testtools.utils import (
     match_subdict,
     network_restart_was_called,
     prepare_turrishw,
+    prepare_turrishw_root,
 )
 
 from foris_controller.exceptions import UciRecordNotFound
+
+from .helpers.common import (
+    get_network_ports,
+    get_uci_backend_data,
+    get_vlan_settings,
+    query_infrastructure,
+    set_network_ports,
+    update_vlans,
+)
 
 WIFI_ROOT_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "test_wifi_files")
 WIFI_DEFAULT_ENCRYPTION = "WPA2/3"
@@ -75,7 +85,9 @@ def guest_dnsmasq_files():
         yield lease_file, conntrack_file
 
 
-def test_get_settings(uci_configs_init, infrastructure):
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+def test_get_settings(uci_configs_init, infrastructure, device, turris_os_version):
+    prepare_turrishw_root(device, turris_os_version)
     res = infrastructure.process_message({"module": "guest", "action": "get_settings", "kind": "request"})
     assert set(res.keys()) == {"action", "kind", "data", "module"}
     assert set(res["data"].keys()) == {
@@ -86,12 +98,16 @@ def test_get_settings(uci_configs_init, infrastructure):
         "interface_count",
         "interface_up_count",
         "qos",
+        "vlan_settings",
     }
+    assert set(res["data"]["vlan_settings"].keys()) == {"available_interfaces", "vlans"}
     assert set(res["data"]["qos"].keys()) == {"enabled", "upload", "download"}
     assert set(res["data"]["dhcp"].keys()) == {"enabled", "start", "limit", "lease_time", "clients"}
 
 
-def test_update_settings(uci_configs_init, infrastructure, network_restart_command):
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+def test_update_settings(uci_configs_init, infrastructure, network_restart_command, device, turris_os_version):
+    prepare_turrishw_root(device, turris_os_version)
     filters = [("guest", "update_settings")]
 
     def update(data):
@@ -408,6 +424,7 @@ def test_wrong_update(uci_configs_init, infrastructure, network_restart_command)
     ids=["none", "infinite", "120", "3m", "1h"],
 )
 @pytest.mark.only_backends(["openwrt"])
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
 def test_dhcp_lease(
     uci_configs_init,
     infrastructure,
@@ -415,7 +432,10 @@ def test_dhcp_lease(
     orig_backend_val,
     api_val,
     new_backend_val,
+    device,
+    turris_os_version,
 ):
+    prepare_turrishw_root(device, turris_os_version)
     uci = get_uci_module(infrastructure.name)
 
     with uci.UciBackend(UCI_CONFIG_DIR_PATH) as backend:
@@ -448,13 +468,18 @@ def test_dhcp_lease(
 
 
 @pytest.mark.only_backends(["openwrt"])
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
 def test_dhcp_clients(
     uci_configs_init,
     init_script_result,
     infrastructure,
     network_restart_command,
     guest_dnsmasq_files,
+    device,
+    turris_os_version,
 ):
+    prepare_turrishw_root(device, turris_os_version)
+
     def update(data, clients):
         res = infrastructure.process_message(
             {"module": "guest", "action": "update_settings", "kind": "request", "data": data}
@@ -835,7 +860,151 @@ def test_update_settings_dhcp_range(uci_configs_init, infrastructure, network_re
 
 
 @pytest.mark.only_backends(["openwrt"])
-def test_get_settings_missing_wireless(uci_configs_init, infrastructure):
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+def test_get_settings_missing_wireless(uci_configs_init, infrastructure, device, turris_os_version):
+    prepare_turrishw_root(device, turris_os_version)
     os.unlink(os.path.join(uci_configs_init[0], "wireless"))
     res = infrastructure.process_message({"module": "guest", "action": "get_settings", "kind": "request"})
     assert set(res.keys()) == {"action", "kind", "data", "module"}
+
+
+GUEST_VLAN_REQUEST = {
+    "enabled": True,
+    "ip": "10.0.0.1",
+    "netmask": "255.255.255.0",
+    "dhcp": {"enabled": False},
+    "qos": {"enabled": False},
+}
+
+
+def assign_guest_ports(infrastructure) -> list[str]:
+    """Move two lan ports to the guest network. Return their ids."""
+    ports = get_network_ports(infrastructure)
+    guest = ports["lan"][-2:]
+    lan = [e for e in ports["lan"] if e not in guest]
+    # wan accepts a single port, the others stay unassigned
+    set_network_ports(infrastructure, ports["wan"][:1], lan, ports["guest"] + guest, ports["none"] + ports["wan"][1:])
+    return ports["guest"] + guest
+
+
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+def test_vlan_settings(
+    uci_configs_init, init_script_result, infrastructure, network_restart_command, device, turris_os_version
+):
+    """Test setting VLANs on guest ports."""
+    if infrastructure.backend_name == "openwrt":
+        prepare_turrishw_root(device, turris_os_version)
+
+    # Ports of the guest network are available
+    assert get_vlan_settings(infrastructure, "guest")["vlans"] == []
+
+    guest_ports = assign_guest_ports(infrastructure)
+    settings = get_vlan_settings(infrastructure, "guest")
+    assert set(guest_ports) <= set(settings["available_interfaces"])
+    assert settings["vlans"] == []
+
+    # Set VLANs on ports of the guest network
+    vlans = [{"interface": guest_ports[0], "vlan_id": 20}, {"interface": guest_ports[-1], "vlan_id": 30}]
+    update_vlans(infrastructure, "guest", GUEST_VLAN_REQUEST, vlans)
+    assert get_vlan_settings(infrastructure, "guest")["vlans"] == vlans
+
+    # omitting vlan_settings keeps them
+    query_infrastructure(
+        infrastructure,
+        {"module": "guest", "action": "update_settings", "kind": "request", "data": GUEST_VLAN_REQUEST},
+    )
+    assert get_vlan_settings(infrastructure, "guest")["vlans"] == vlans
+
+    # Invalid VLANs (port of other network, duplicates) are refused
+    lan_port = get_network_ports(infrastructure)["lan"][0]
+    update_vlans(
+        infrastructure,
+        "guest",
+        GUEST_VLAN_REQUEST,
+        [{"interface": lan_port, "vlan_id": 20}],
+        reason=[{"msg": "interface-not-available", "interface": lan_port, "vlan_id": 20}],
+    )
+    assert get_vlan_settings(infrastructure, "guest")["vlans"] == vlans
+
+    # duplicates are refused by the schema
+    query_infrastructure(
+        infrastructure,
+        {
+            "module": "guest",
+            "action": "update_settings",
+            "kind": "request",
+            "data": {
+                **GUEST_VLAN_REQUEST,
+                "vlan_settings": {
+                    "vlans": [
+                        {"interface": guest_ports[0], "vlan_id": 20},
+                        {"interface": guest_ports[0], "vlan_id": 20},
+                    ]
+                },
+            },
+        },
+        expect_success=False,
+    )
+
+    # VLANs can be set when guest network is disabled, empty list removes them
+    update_vlans(infrastructure, "guest", {"enabled": False}, [{"interface": guest_ports[0], "vlan_id": 40}])
+    assert get_vlan_settings(infrastructure, "guest")["vlans"] == [{"interface": guest_ports[0], "vlan_id": 40}]
+    update_vlans(infrastructure, "guest", {"enabled": False}, [])
+    assert get_vlan_settings(infrastructure, "guest")["vlans"] == []
+
+
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+@pytest.mark.only_backends(["openwrt"])
+def test_vlan_settings_openwrt(
+    uci_configs_init, init_script_result, infrastructure, network_restart_command, device, turris_os_version
+):
+    """VLAN devices are added to the guest bridge next to the untagged ports."""
+    prepare_turrishw_root(device, turris_os_version)
+    uci = get_uci_module(infrastructure.name)
+
+    guest_ports = assign_guest_ports(infrastructure)
+    port = guest_ports[0]
+
+    update_vlans(infrastructure, "guest", GUEST_VLAN_REQUEST, [{"interface": port, "vlan_id": 20}])
+    data = get_uci_backend_data(uci)
+    assert uci.get_option_named(data, "network", "br_guest_turris", "ports") == guest_ports + [f"{port}.20"]
+    section = f"vlan_{port}_20"
+    assert uci.get_option_named(data, "network", section, "type") == "8021q"
+    assert uci.get_option_named(data, "network", section, "ifname") == port
+    assert uci.get_option_named(data, "network", section, "vid") == "20"
+    assert uci.get_option_named(data, "network", section, "name") == f"{port}.20"
+    # settings of the bridge which are not related to VLANs are not touched
+    assert uci.parse_bool(uci.get_option_named(data, "network", "br_guest_turris", "bridge_empty"))
+
+    update_vlans(infrastructure, "guest", GUEST_VLAN_REQUEST, [])
+    data = get_uci_backend_data(uci)
+    assert uci.get_option_named(data, "network", "br_guest_turris", "ports") == guest_ports
+    assert not uci.section_exists(data, "network", section)
+
+
+@pytest.mark.parametrize("device,turris_os_version", [("omnia", "6.0")], indirect=True)
+@pytest.mark.only_backends(["openwrt"])
+def test_vlan_settings_anonymous_bridge_openwrt(
+    uci_configs_init, init_script_result, infrastructure, network_restart_command, device, turris_os_version
+):
+    """VLANs and ports are found in the guest bridge which is not named `br_guest_turris`."""
+    prepare_turrishw_root(device, turris_os_version)
+    uci = get_uci_module(infrastructure.name)
+
+    port = assign_guest_ports(infrastructure)[0]
+    with uci.UciBackend(UCI_CONFIG_DIR_PATH) as backend:
+        backend.del_section("network", "br_guest_turris")
+        bridge = backend.add_section("network", "device")
+        backend.set_option("network", bridge, "name", "br-guest-turris")
+        backend.set_option("network", bridge, "type", "bridge")
+        backend.add_to_list("network", bridge, "ports", [port, f"{port}.20"])
+        vlan = backend.add_section("network", "device")
+        backend.set_option("network", vlan, "type", "8021q")
+        backend.set_option("network", vlan, "ifname", port)
+        backend.set_option("network", vlan, "vid", 20)
+        backend.set_option("network", vlan, "name", f"{port}.20")
+
+    settings = get_vlan_settings(infrastructure, "guest")
+    assert settings["vlans"] == [{"interface": port, "vlan_id": 20}]
+    # ports of the anonymous bridge are assigned to the guest network
+    assert settings["available_interfaces"] == [port]
