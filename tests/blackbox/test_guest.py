@@ -320,6 +320,16 @@ def test_update_settings_openwrt(uci_configs_init, init_script_result, infrastru
     assert uci.get_option_named(data, "dhcp", "guest_turris", "dhcpv6") == "server"
     assert uci.get_option_named(data, "dhcp", "guest_turris", "ra") == "server"
 
+    # guest_iface_1 - old naming scheme
+    # guest_iface_radio0 - new naming scheme
+    with uci.UciBackend(UCI_CONFIG_DIR_PATH) as backend:
+        for section, device in (("guest_iface_radio0", "radio0"), ("guest_iface_1", "radio1")):
+            backend.add_section("wireless", "wifi-iface", section)
+            backend.set_option("wireless", section, "device", device)
+            backend.set_option("wireless", section, "mode", "ap")
+            backend.set_option("wireless", section, "network", "guest_turris")
+            backend.set_option("wireless", section, "disabled", uci.store_bool(False))
+
     # test guest disabled
     update({"enabled": False})
     with uci.UciBackend(UCI_CONFIG_DIR_PATH) as backend:
@@ -329,7 +339,7 @@ def test_update_settings_openwrt(uci_configs_init, init_script_result, infrastru
     assert not uci.parse_bool(uci.get_option_named(data, "firewall", "guest_turris_forward_wan", "enabled"))
     assert not uci.parse_bool(uci.get_option_named(data, "firewall", "guest_turris_dns_rule", "enabled"))
     assert not uci.parse_bool(uci.get_option_named(data, "firewall", "guest_turris_dhcp_rule", "enabled"))
-    assert uci.parse_bool(uci.get_option_named(data, "wireless", "guest_iface_0", "disabled"))
+    assert uci.parse_bool(uci.get_option_named(data, "wireless", "guest_iface_radio0", "disabled"))
     assert uci.parse_bool(uci.get_option_named(data, "wireless", "guest_iface_1", "disabled"))
 
     with pytest.raises(UciRecordNotFound):
@@ -625,14 +635,14 @@ def test_interface_count(
     # No wifi no interfaces
     set_and_test(
         {"wan": [], "lan": [], "guest": [], "none": ["eth0"]},
-        [{"id": 0, "enabled": False}, {"id": 1, "enabled": False}],
+        [{"device_name": "radio0", "enabled": False}, {"device_name": "radio1", "enabled": False}],
         0,
     )
 
     # Single interface no wifi
     set_and_test(
         {"wan": [], "lan": [], "guest": ["eth0"], "none": []},
-        [{"id": 0, "enabled": False}, {"id": 1, "enabled": False}],
+        [{"device_name": "radio0", "enabled": False}, {"device_name": "radio1", "enabled": False}],
         1,
     )
 
@@ -641,7 +651,7 @@ def test_interface_count(
         {"wan": ["eth0"], "lan": [], "guest": [], "none": []},
         [
             {
-                "id": 0,
+                "device_name": "radio0",
                 "enabled": True,
                 "SSID": "Turris",
                 "hidden": False,
@@ -659,7 +669,7 @@ def test_interface_count(
                 },
             },
             {
-                "id": 1,
+                "device_name": "radio1",
                 "enabled": True,
                 "SSID": "Turris",
                 "hidden": False,
@@ -677,9 +687,9 @@ def test_interface_count(
     set_and_test(
         {"wan": [], "lan": ["eth0"], "guest": [], "none": []},
         [
-            {"id": 0, "enabled": False},
+            {"device_name": "radio0", "enabled": False},
             {
-                "id": 1,
+                "device_name": "radio1",
                 "enabled": True,
                 "SSID": "Turris",
                 "hidden": False,
@@ -705,7 +715,7 @@ def test_interface_count(
         {"wan": [], "lan": ["eth0"], "guest": [], "none": []},
         [
             {
-                "id": 0,
+                "device_name": "radio0",
                 "enabled": True,
                 "SSID": "Turris",
                 "hidden": False,
@@ -723,7 +733,7 @@ def test_interface_count(
                 },
             },
             {
-                "id": 1,
+                "device_name": "radio1",
                 "enabled": True,
                 "SSID": "Turris",
                 "hidden": False,
@@ -749,7 +759,7 @@ def test_interface_count(
         {"wan": [], "lan": [], "guest": ["eth0"], "none": []},
         [
             {
-                "id": 0,
+                "device_name": "radio0",
                 "enabled": True,
                 "SSID": "Turris",
                 "hidden": False,
@@ -767,7 +777,7 @@ def test_interface_count(
                 },
             },
             {
-                "id": 1,
+                "device_name": "radio1",
                 "enabled": True,
                 "SSID": "Turris",
                 "hidden": False,

@@ -4,6 +4,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [unreleased]
+### Changed
+- **breaking** wan: `vlan_settings` has a new format in `get_settings` and `update_settings`:
+  `{"available_interfaces": [...], "vlans": [{"interface": "eth2", "vlan_id": 848, "default": true}, ...]}`
+  (only `vlans` in the request). The first VLAN is the default one (used by the `wan` interface,
+  untagged when it has no `vlan_id`), other VLANs have to be tagged and create unconfigured interfaces
+  (`proto 'none'`). The structure is checked by the json schema.
+- VLANs are stored as explicit `8021q` device sections in `/etc/config/network` (`vlan_<iface>_<vid>`),
+  the physical port stays in `dev_wan`. Config with the implicit device name (`eth2.100`) is still read
+  and rewritten on update.
+- **breaking** wifi: radios are identified by `device_name`, the name of their `wifi-device` section,
+  instead of numerical `id`. Radios no longer have to be named `radio<N>`.
+- wifi: the numeric suffix of the `guest_turris_<N>` interface is allocated when the guest interface is
+  created and kept afterwards, instead of being derived from the radio on every update.
+
 ### Fixed
 - wifi: alter htmodes filter for 2G bands
 

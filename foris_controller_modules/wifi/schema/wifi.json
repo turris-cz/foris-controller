@@ -1,6 +1,7 @@
 {
     "definitions": {
         "SSID": {"type": "string", "minLength": 1, "maxLength": 32},
+        "device_name": {"type": "string", "minLength": 1, "maxLength": 32},
         "wifi_device_channel_number": {"type": "integer", "minimum": 1},
         "wifi_device_channel_2g_number": {"type": "integer", "minimum": 1, "maximum": 14},
         "wifi_device_channel_5g_number": {"type": "integer", "minimum": 32, "maximum": 177},
@@ -217,7 +218,7 @@
                 {
                     "description": "Settings for just WPA2",
                     "properties": {
-                        "id": {"type": "integer", "minimum": 0},
+                        "device_name": {"$ref": "#/definitions/device_name"},
                         "bus": {"type": "string"},
                         "slot": {"type": "string"},
                         "enabled": {"type": "boolean"},
@@ -242,14 +243,14 @@
                     },
                     "additionalProperties": false,
                     "required": [
-                        "id", "enabled", "SSID", "hidden", "htmode", "available_bands",
+                        "device_name", "enabled", "SSID", "hidden", "htmode", "available_bands",
                         "band", "encryption", "password", "guest_wifi", "channel", "ieee80211w_disabled"
                     ]
                 },
                 {
                     "description": "Settings for WPA3, which may optionally use 802.11w",
                     "properties": {
-                        "id": {"type": "integer", "minimum": 0},
+                        "device_name": {"$ref": "#/definitions/device_name"},
                         "bus": {"type": "string"},
                         "slot": {"type": "string"},
                         "enabled": {"type": "boolean"},
@@ -274,14 +275,14 @@
                     },
                     "additionalProperties": false,
                     "required": [
-                        "id", "enabled", "SSID", "hidden", "htmode", "available_bands",
+                        "device_name", "enabled", "SSID", "hidden", "htmode", "available_bands",
                         "band", "encryption", "password", "guest_wifi", "channel", "ieee80211w_disabled"
                     ]
                 },
                 {
                     "description": "Settings with custom encryption",
                     "properties": {
-                        "id": {"type": "integer", "minimum": 0},
+                        "device_name": {"$ref": "#/definitions/device_name"},
                         "bus": {"type": "string"},
                         "slot": {"type": "string"},
                         "enabled": {"type": "boolean"},
@@ -311,7 +312,7 @@
                     },
                     "additionalProperties": false,
                     "required": [
-                        "id", "enabled", "SSID", "hidden", "htmode", "available_bands",
+                        "device_name", "enabled", "SSID", "hidden", "htmode", "available_bands",
                         "band", "encryption", "password", "guest_wifi", "channel", "ieee80211w_disabled"
                     ]
                 }
@@ -323,7 +324,7 @@
                 {
                     "description": "Set WPA2 on 2.4 GHz band",
                     "properties": {
-                        "id": {"type": "integer", "minimum": 0},
+                        "device_name": {"$ref": "#/definitions/device_name"},
                         "enabled": {"enum": [true]},
                         "SSID": {"$ref": "#/definitions/SSID"},
                         "hidden": {"type": "boolean"},
@@ -341,13 +342,13 @@
                     },
                     "additionalProperties": false,
                     "required": [
-                        "id", "enabled", "SSID", "hidden", "htmode", "band", "encryption", "password", "guest_wifi"
+                        "device_name", "enabled", "SSID", "hidden", "htmode", "band", "encryption", "password", "guest_wifi"
                     ]
                 },
                 {
                     "description": "Set WPA3 on 2.4 GHz band",
                     "properties": {
-                        "id": {"type": "integer", "minimum": 0},
+                        "device_name": {"$ref": "#/definitions/device_name"},
                         "enabled": {"enum": [true]},
                         "SSID": {"$ref": "#/definitions/SSID"},
                         "hidden": {"type": "boolean"},
@@ -366,14 +367,14 @@
                     },
                     "additionalProperties": false,
                     "required": [
-                        "id", "enabled", "SSID", "hidden", "htmode", "band", "encryption", "password", "guest_wifi",
+                        "device_name", "enabled", "SSID", "hidden", "htmode", "band", "encryption", "password", "guest_wifi",
                         "ieee80211w_disabled"
                     ]
                 },
                 {
                     "description": "Set WPA2 on 5 GHz band",
                     "properties": {
-                        "id": {"type": "integer", "minimum": 0},
+                        "device_name": {"$ref": "#/definitions/device_name"},
                         "enabled": {"enum": [true]},
                         "SSID": {"$ref": "#/definitions/SSID"},
                         "hidden": {"type": "boolean"},
@@ -391,13 +392,13 @@
                     },
                     "additionalProperties": false,
                     "required": [
-                        "id", "enabled", "SSID", "hidden", "htmode", "band", "encryption", "password", "guest_wifi"
+                        "device_name", "enabled", "SSID", "hidden", "htmode", "band", "encryption", "password", "guest_wifi"
                     ]
                 },
                 {
                     "description": "Set WPA3 on 5 GHz band",
                     "properties": {
-                        "id": {"type": "integer", "minimum": 0},
+                        "device_name": {"$ref": "#/definitions/device_name"},
                         "enabled": {"enum": [true]},
                         "SSID": {"$ref": "#/definitions/SSID"},
                         "hidden": {"type": "boolean"},
@@ -416,14 +417,14 @@
                     },
                     "additionalProperties": false,
                     "required": [
-                        "id", "enabled", "SSID", "hidden", "htmode", "band", "encryption", "password", "guest_wifi",
+                        "device_name", "enabled", "SSID", "hidden", "htmode", "band", "encryption", "password", "guest_wifi",
                         "ieee80211w_disabled"
                     ]
                 },
                 {
                     "description": "Set WPA3 on 6 GHz band",
                     "properties": {
-                        "id": {"type": "integer", "minimum": 0},
+                        "device_name": {"$ref": "#/definitions/device_name"},
                         "enabled": {"enum": [true]},
                         "SSID": {"$ref": "#/definitions/SSID"},
                         "hidden": {"type": "boolean"},
@@ -442,14 +443,14 @@
                     },
                     "additionalProperties": false,
                     "required": [
-                        "id", "enabled", "SSID", "hidden", "htmode", "band", "encryption", "password", "guest_wifi",
+                        "device_name", "enabled", "SSID", "hidden", "htmode", "band", "encryption", "password", "guest_wifi",
                         "ieee80211w_disabled"
                     ]
                 },
                 {
                     "description": "Set 2.4 GHz band with custom encryption - don't update encryption settings.",
                     "properties": {
-                        "id": {"type": "integer", "minimum": 0},
+                        "device_name": {"$ref": "#/definitions/device_name"},
                         "enabled": {"enum": [true]},
                         "SSID": {"$ref": "#/definitions/SSID"},
                         "hidden": {"type": "boolean"},
@@ -472,13 +473,13 @@
                     },
                     "additionalProperties": false,
                     "required": [
-                        "id", "enabled", "SSID", "hidden", "htmode", "band", "encryption", "password", "guest_wifi"
+                        "device_name", "enabled", "SSID", "hidden", "htmode", "band", "encryption", "password", "guest_wifi"
                     ]
                 },
                 {
                     "description": "Set 5 GHz band with custom encryption - don't update encryption settings.",
                     "properties": {
-                        "id": {"type": "integer", "minimum": 0},
+                        "device_name": {"$ref": "#/definitions/device_name"},
                         "enabled": {"enum": [true]},
                         "SSID": {"$ref": "#/definitions/SSID"},
                         "hidden": {"type": "boolean"},
@@ -501,13 +502,13 @@
                     },
                     "additionalProperties": false,
                     "required": [
-                        "id", "enabled", "SSID", "hidden", "htmode", "band", "encryption", "password", "guest_wifi"
+                        "device_name", "enabled", "SSID", "hidden", "htmode", "band", "encryption", "password", "guest_wifi"
                     ]
                 },
                 {
                     "description": "Set 6 GHz band with custom encryption - don't update encryption settings.",
                     "properties": {
-                        "id": {"type": "integer", "minimum": 0},
+                        "device_name": {"$ref": "#/definitions/device_name"},
                         "enabled": {"enum": [true]},
                         "SSID": {"$ref": "#/definitions/SSID"},
                         "hidden": {"type": "boolean"},
@@ -530,17 +531,17 @@
                     },
                     "additionalProperties": false,
                     "required": [
-                        "id", "enabled", "SSID", "hidden", "htmode", "band", "encryption", "password", "guest_wifi"
+                        "device_name", "enabled", "SSID", "hidden", "htmode", "band", "encryption", "password", "guest_wifi"
                     ]
                 },
                 {
                     "description": "Set wireless interface as disabled",
                     "properties": {
-                        "id": {"type": "integer", "minimum": 0},
+                        "device_name": {"$ref": "#/definitions/device_name"},
                         "enabled": {"enum": [false]}
                     },
                     "additionalProperties": false,
-                    "required": ["id", "enabled"]
+                    "required": ["device_name", "enabled"]
                 }
             ]
         }

@@ -156,32 +156,32 @@ class WifiUci:
     }
 
     @staticmethod
-    def get_wifi_devices(backend):
-        """Example wifi-device section:
-        config wifi-device 'radio0'
-            option type 'mac80211'
-            option path 'platform/soc@0/c000000.wifi'
-            option band '2g'
-            option channel '6'
-            option htmode 'HE20'
-            option cell_density '0'
-        """
-        try:
-            wifi_data = backend.read("wireless")
-            return get_sections_by_type(wifi_data, "wireless", "wifi-device")
-        except (UciException, UciRecordNotFound):
-            return []  # no wifi sections -> no gest wifi is running -> we're done
-
-    @staticmethod
     def set_guest_wifi_disabled(backend):
         """Should disable all guest wifi networks
         :param backend: backend controller instance
         :type backend: foris_controller_backends.uci.UciBackend
         """
-        for i, _ in enumerate(WifiUci.get_wifi_devices(backend), 0):
-            section_name = "guest_iface_%d" % i
-            backend.add_section("wireless", "wifi-iface", section_name)
-            backend.set_option("wireless", section_name, "disabled", store_bool(True))
+        try:
+            wifi_data = backend.read("wireless")
+            sections = get_sections_by_type(wifi_data, "wireless", "wifi-iface")
+        except (UciException, UciRecordNotFound):
+            return  # no wifi sections -> no guest wifi is running
+
+        for section in sections:
+            if section["data"].get("network") == "guest_turris":
+                backend.set_option("wireless", section["name"], "disabled", store_bool(True))
+
+    @staticmethod
+    def _used_guest_ifname_indexes(data) -> set[int]:
+        """Numeric suffixes of the guest interface names that are already deployed.
+
+        :returns: Set of used guest interface indexes
+        """
+        res = set()
+        for section in get_sections_by_type(data, "wireless", "wifi-iface"):
+            if match := re.match(r"guest_turris_(\d+)$", section["data"].get("ifname", "")):
+                res.add(int(match.group(1)))
+        return res
 
     @staticmethod
     def _get_device_bands(device_name: str) -> list[BandData]:
@@ -241,10 +241,6 @@ class WifiUci:
     def _prepare_wifi_device(self, device, interface, guest_interface, turrishw_interfaces_map):
         # read data from uci
         device_name = device["name"]
-        device_no = re.search(r"radio(\d+)$", device_name)  # radioX -> X
-        if not device_no:
-            return None
-        device_id = int(device_no.group(1))
         enabled = not (
             parse_bool(device["data"].get("disabled", "0")) or parse_bool(interface["data"].get("disabled", "0"))
         )
@@ -300,7 +296,7 @@ class WifiUci:
             return None
 
         res = {
-            "id": device_id,
+            "device_name": device_name,
             "enabled": enabled,
             "SSID": ssid,
             "channel": current_channel,
@@ -390,6 +386,7 @@ class WifiUci:
         device_section,
         interface_section,
         guest_interface_section,
+        guest_ifname_index,
     ) -> bool | None:
         """
         :param backend: instance of UciBackend
@@ -397,6 +394,7 @@ class WifiUci:
         :param device_section: device configuration
         :param interface_section: regular wifi (i.e. non-guest) interface configuration
         :param guest_interface_section: guest wifi interface configuration
+        :param guest_ifname_index: suffix for guest interface name when it has to be created
         :returns: True/False if guest interface is enabled/disabled or None if wifi is disabled
         :rtype: None or bool
         """
@@ -433,11 +431,18 @@ class WifiUci:
 
         # guest interface
         if not guest_interface_section:
-            guest_name = "guest_iface_%d" % settings["id"]
+            guest_name = "guest_iface_" + settings["device_name"]
+            guest_ifname = None
             # prepare guest network if it doesn't exist
             backend.add_section("wireless", "wifi-iface", guest_name)
         else:
             guest_name = guest_interface_section["name"]
+            # the deployed interface name has to be kept, it may be referenced elsewhere
+            guest_ifname = guest_interface_section["data"].get("ifname")
+
+        if not guest_ifname:
+            # the device name does not fit into IFNAMSIZ, so the name gets a numeric suffix
+            guest_ifname = "guest_turris_%d" % guest_ifname_index
 
         if not settings["guest_wifi"]["enabled"]:
             # just add disabled and possibly update device if wifi-interface is newly created
@@ -455,7 +460,6 @@ class WifiUci:
             # apply the same encryption settings as main SSID to guest SSID
             self._set_wifi_encryption(backend, guest_name, guest_wifi_encryption, ieee80211w_disabled)
         backend.set_option("wireless", guest_name, "key", settings["guest_wifi"]["password"])
-        guest_ifname = "guest_turris_%d" % settings["id"]
         backend.set_option("wireless", guest_name, "ifname", guest_ifname)
         backend.set_option("wireless", guest_name, "isolate", store_bool(True))
 
@@ -495,11 +499,12 @@ class WifiUci:
             with UciBackend() as backend:
                 data = backend.read("wireless")  # data were read to find corresponding sections
                 device_sections = self._get_device_sections(data)
+                used_guest_ifname_indexes = WifiUci._used_guest_ifname_indexes(data)
 
                 enable_guest_network = False
 
                 for device in new_settings["devices"]:
-                    device_section = [e for e in device_sections if e["name"] == "radio%d" % device["id"]][0]
+                    device_section = [e for e in device_sections if e["name"] == device["device_name"]][0]
 
                     if device["enabled"]:
                         # find corresponding band
@@ -520,7 +525,17 @@ class WifiUci:
 
                     interface, guest_interface = self._get_interface_sections_from_device_section(data, device_section)
 
-                    if self._update_wifi(backend, device, device_section, interface, guest_interface):
+                    if guest_interface and guest_interface["data"].get("ifname"):
+                        guest_ifname_index = None  # deployed name is kept
+                    else:
+                        guest_ifname_index = 0
+                        while guest_ifname_index in used_guest_ifname_indexes:
+                            guest_ifname_index += 1
+                        used_guest_ifname_indexes.add(guest_ifname_index)
+
+                    if self._update_wifi(
+                        backend, device, device_section, interface, guest_interface, guest_ifname_index
+                    ):
                         enable_guest_network = True
 
                 if enable_guest_network:
