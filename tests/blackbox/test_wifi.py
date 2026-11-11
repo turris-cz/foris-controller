@@ -40,7 +40,7 @@ UBUS_TEST_MOCK_DATA_FILE = "/tmp/ubus_test_mock_data.json"
 # MediaTek MT7915E (2.4 & 5 GHz) + Atheros AR9287 (2.4 GHz)
 DEFAULT_CONFIG = [
     {
-        "id": 0,
+        "device_name": "radio0",
         "slot": "2",
         "bus": "pci",
         "enabled": False,
@@ -137,7 +137,7 @@ DEFAULT_CONFIG = [
         ],
     },
     {
-        "id": 1,
+        "device_name": "radio1",
         "enabled": False,
         "SSID": "Turris",
         "hidden": False,
@@ -181,7 +181,7 @@ DEFAULT_CONFIG = [
 # example data for update setting action
 DEFAULT_UPDATE_DATA = [
     {
-        "id": 0,
+        "device_name": "radio0",
         "enabled": True,
         "SSID": "TurrisY",
         "hidden": True,
@@ -194,7 +194,7 @@ DEFAULT_UPDATE_DATA = [
         "guest_wifi": {"enabled": False},
     },
     {
-        "id": 1,
+        "device_name": "radio1",
         "enabled": True,
         "SSID": "TurrisX",
         "hidden": True,
@@ -252,7 +252,7 @@ WIFI_6G_UBUS_MOCK_DATA = {
 def wifi_6g_device(encryption="WPA3", guest_encryption="WPA3"):
     """Settings of a single 6 GHz wifi device for update_settings"""
     device = {
-        "id": 0,
+        "device_name": "radio0",
         "enabled": True,
         "SSID": "Turris6G",
         "hidden": False,
@@ -295,7 +295,7 @@ def cut_out_htdata(data):
             bands.append({"band": band["band"], "available_htmodes": set(band.pop("available_htmodes"))})
         out.append(
             {
-                "id": item["id"],
+                "device_name": item["device_name"],
                 "available_bands": bands,
             }
         )
@@ -520,7 +520,7 @@ def test_update_settings_custom_encryption_openwrt(
         with uci.UciBackend(UCI_CONFIG_DIR_PATH) as backend:
             # Delete guest wifi to test that derived guest SSID is not too long
             if clean_guest:
-                backend.del_section("wireless", "guest_iface_0")
+                backend.del_section("wireless", "guest_iface_radio0")
             data = backend.read()
 
         # try to perform get_settings to see that nothing is broken
@@ -536,7 +536,7 @@ def test_update_settings_custom_encryption_openwrt(
 
     data = update(
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "Turris-custom-2G-with-long-SSID",
             "hidden": False,
@@ -560,7 +560,7 @@ def test_update_settings_custom_encryption_openwrt(
 
     data = update(
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "Turris-custom-5G",
             "hidden": False,
@@ -587,7 +587,7 @@ def test_update_settings_custom_encryption_openwrt(
 
     data = update(
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "Turris-custom-5G",
             "hidden": False,
@@ -733,7 +733,7 @@ def test_update_settings(
         assert res["kind"] == "reply"
         assert "devices" in res["data"]
         for device in devices:
-            obtained = [e for e in res["data"]["devices"] if e["id"] == device["id"]]
+            obtained = [e for e in res["data"]["devices"] if e["device_name"] == device["device_name"]]
             assert len(obtained) == 1
             assert match_subdict(device, obtained[0])
 
@@ -741,7 +741,7 @@ def test_update_settings(
     update(
         True,
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "Turris",
             "hidden": False,
@@ -752,12 +752,12 @@ def test_update_settings(
             "password": "passpass",
             "guest_wifi": {"enabled": False},
         },
-        {"id": 1, "enabled": False},
+        {"device_name": "radio1", "enabled": False},
     )
     update(
         True,
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "TurrisY",
             "hidden": True,
@@ -770,7 +770,7 @@ def test_update_settings(
             "guest_wifi": {"enabled": False},
         },
         {
-            "id": 1,
+            "device_name": "radio1",
             "enabled": True,
             "SSID": "TurrisX",
             "hidden": True,
@@ -793,7 +793,7 @@ def test_update_settings(
     update(
         True,
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "TurrisY",
             "hidden": True,
@@ -806,7 +806,7 @@ def test_update_settings(
             "guest_wifi": {"enabled": False},
         },
         {
-            "id": 1,
+            "device_name": "radio1",
             "enabled": True,
             "SSID": "TurrisX",
             "hidden": True,
@@ -829,7 +829,7 @@ def test_update_settings(
     update(
         False,
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "Turris",
             "hidden": False,
@@ -842,7 +842,7 @@ def test_update_settings(
             "guest_wifi": {"enabled": False},
         },
         {
-            "id": 1,
+            "device_name": "radio1",
             "enabled": True,
             "SSID": "Turris",
             "hidden": False,
@@ -855,7 +855,7 @@ def test_update_settings(
             "guest_wifi": {"enabled": False},
         },
         {
-            "id": 2,
+            "device_name": "radio2",
             "enabled": True,
             "SSID": "Turris",
             "hidden": False,
@@ -873,7 +873,7 @@ def test_update_settings(
     update(
         False,
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "TurrisYY",
             "hidden": True,
@@ -886,7 +886,7 @@ def test_update_settings(
             "guest_wifi": {"enabled": False},
         },
         {
-            "id": 1,
+            "device_name": "radio1",
             "enabled": True,
             "SSID": "TurrisXX",
             "hidden": True,
@@ -925,7 +925,7 @@ def test_update_and_get_wpa2_modes(
     """
     devices = [
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "Dev111",
             "hidden": True,
@@ -936,7 +936,7 @@ def test_update_and_get_wpa2_modes(
             "password": "passpass",
             "guest_wifi": {"enabled": True, "password": "passpassg", "SSID": "Dev111G", "encryption": "WPA2"},
         },
-        {"id": 1, "enabled": False},
+        {"device_name": "radio1", "enabled": False},
     ]
 
     res = infrastructure.process_message(
@@ -958,7 +958,7 @@ def test_update_and_get_wpa2_modes(
     uci = get_uci_module(infrastructure.name)
     with uci.UciBackend(UCI_CONFIG_DIR_PATH) as backend:
         backend.set_option("wireless", "default_radio0", "encryption", wpa2_mode)
-        backend.set_option("wireless", "guest_iface_0", "encryption", wpa2_mode)
+        backend.set_option("wireless", "guest_iface_radio0", "encryption", wpa2_mode)
 
     res = infrastructure.process_message({"module": "wifi", "action": "get_settings", "kind": "request"})
 
@@ -1014,7 +1014,7 @@ def test_update_settings_uci(
 
     data = update(
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "Dev1",
             "hidden": False,
@@ -1027,7 +1027,7 @@ def test_update_settings_uci(
             "guest_wifi": {"enabled": False},
         },
         {
-            "id": 1,
+            "device_name": "radio1",
             "enabled": True,
             "SSID": "Dev2",
             "hidden": False,
@@ -1071,7 +1071,7 @@ def test_update_settings_uci(
 
     data = update(
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "Dev11",
             "hidden": False,
@@ -1084,7 +1084,7 @@ def test_update_settings_uci(
             "guest_wifi": {"enabled": False},
         },
         {
-            "id": 1,
+            "device_name": "radio1",
             "enabled": True,
             "SSID": "Dev22",
             "hidden": True,
@@ -1139,7 +1139,7 @@ def test_update_settings_uci(
     # test setting auto frequency
     data = update(
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "Dev111",
             "hidden": True,
@@ -1151,7 +1151,7 @@ def test_update_settings_uci(
             "password": "passpass",
             "guest_wifi": {"enabled": True, "password": "passpassg", "SSID": "Dev111G", "encryption": "WPA2"},
         },
-        {"id": 1, "enabled": False},
+        {"device_name": "radio1", "enabled": False},
     )
 
     assert uci.get_option_named(data, "wireless", "radio0", "channel") == "auto"
@@ -1170,7 +1170,7 @@ def test_update_settings_uci(
     assert uci.get_option_named(data, "wireless", guest_section, "ieee80211w", "") == ""
     assert uci.parse_bool(uci.get_option_named(data, "network", "guest_turris", "enabled", "0")) is True
 
-    data = update({"id": 0, "enabled": False}, {"id": 1, "enabled": False})
+    data = update({"device_name": "radio0", "enabled": False}, {"device_name": "radio1", "enabled": False})
 
     assert uci.parse_bool(uci.get_option_named(data, "wireless", "radio0", "disabled", "0")) is True
     real_section, guest_section = get_sections(data, "radio0")
@@ -1204,7 +1204,7 @@ def test_wrong_update(file_root_init, uci_configs_init, infrastructure, network_
     # enabled false
     update(
         {
-            "id": 1,
+            "device_name": "radio1",
             "enabled": False,
             "SSID": "Turris",
             "hidden": False,
@@ -1221,7 +1221,7 @@ def test_wrong_update(file_root_init, uci_configs_init, infrastructure, network_
     # enabled guest wifi false
     update(
         {
-            "id": 1,
+            "device_name": "radio1",
             "enabled": True,
             "SSID": "Turris",
             "hidden": False,
@@ -1244,7 +1244,7 @@ def test_wrong_update(file_root_init, uci_configs_init, infrastructure, network_
     # nonsense HT mode on 2.4 GHz band
     update(
         {
-            "id": 1,
+            "device_name": "radio1",
             "enabled": True,
             "SSID": "Turris",
             "hidden": False,
@@ -1260,7 +1260,7 @@ def test_wrong_update(file_root_init, uci_configs_init, infrastructure, network_
     # nonsense HT mode on 5 GHz band
     update(
         {
-            "id": 1,
+            "device_name": "radio1",
             "enabled": True,
             "SSID": "Turris",
             "hidden": False,
@@ -1276,7 +1276,7 @@ def test_wrong_update(file_root_init, uci_configs_init, infrastructure, network_
     # 5 GHz HT mode on 2.4 GHz
     update(
         {
-            "id": 1,
+            "device_name": "radio1",
             "enabled": True,
             "SSID": "Turris",
             "hidden": False,
@@ -1293,7 +1293,7 @@ def test_wrong_update(file_root_init, uci_configs_init, infrastructure, network_
     # mismatching frequences
     update(
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "Turris",
             "hidden": False,
@@ -1308,7 +1308,7 @@ def test_wrong_update(file_root_init, uci_configs_init, infrastructure, network_
     )
     update(
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "Turris",
             "hidden": False,
@@ -1325,7 +1325,7 @@ def test_wrong_update(file_root_init, uci_configs_init, infrastructure, network_
     # mismatch frequencies with custom encryption
     update(
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "Turris",
             "hidden": False,
@@ -1339,7 +1339,7 @@ def test_wrong_update(file_root_init, uci_configs_init, infrastructure, network_
     )
     update(
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "Turris",
             "hidden": False,
@@ -1355,7 +1355,7 @@ def test_wrong_update(file_root_init, uci_configs_init, infrastructure, network_
     # too long SSID
     update(
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "This SSID has more than 32 charac",
             "hidden": False,
@@ -1370,7 +1370,7 @@ def test_wrong_update(file_root_init, uci_configs_init, infrastructure, network_
     )
     update(
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "Turris",
             "hidden": False,
@@ -1392,7 +1392,7 @@ def test_wrong_update(file_root_init, uci_configs_init, infrastructure, network_
     # omitting encryption or ieee80211w_disabled (with WPA3) should fail
     update(
         {
-            "id": 1,
+            "device_name": "radio1",
             "enabled": True,
             "SSID": "NoEncryptionSent",
             "hidden": False,
@@ -1406,7 +1406,7 @@ def test_wrong_update(file_root_init, uci_configs_init, infrastructure, network_
     )
     update(
         {
-            "id": 1,
+            "device_name": "radio1",
             "enabled": True,
             "SSID": "NoIEEE80211Sent",
             "hidden": False,
@@ -1422,7 +1422,7 @@ def test_wrong_update(file_root_init, uci_configs_init, infrastructure, network_
     # guest wifi no encryption selected
     update(
         {
-            "id": 1,
+            "device_name": "radio1",
             "enabled": True,
             "SSID": "NoGuestEncryptionSent",
             "hidden": False,
@@ -1509,7 +1509,7 @@ def test_update_settings_6g_wpa3_openwrt(
     assert uci.get_option_named(data, "wireless", "radio0", "htmode") == "HE20"
     assert uci.get_option_named(data, "wireless", "radio0", "channel") == "37"
     assert uci.get_option_named(data, "wireless", "default_radio0", "encryption") == "sae"
-    assert uci.get_option_named(data, "wireless", "guest_iface_0", "encryption") == "sae"
+    assert uci.get_option_named(data, "wireless", "guest_iface_radio0", "encryption") == "sae"
 
 
 @pytest.mark.file_root_path(FILE_ROOT_PATH)
@@ -1606,7 +1606,7 @@ def test_too_long_generated_guest_ssid(file_root_init, uci_configs_init, infrast
             "data": {
                 "devices": [
                     {
-                        "id": 0,
+                        "device_name": "radio0",
                         "enabled": True,
                         "SSID": "This SSID has less than 32 chars",
                         "hidden": False,
@@ -1721,7 +1721,7 @@ def test_update_settings_uci_country(
                 "data": {
                     "devices": [
                         {
-                            "id": 0,
+                            "device_name": "radio0",
                             "enabled": True,
                             "SSID": "Devxxx",
                             "hidden": True,
@@ -1738,7 +1738,7 @@ def test_update_settings_uci_country(
                                 "encryption": "WPA3",
                             },
                         },
-                        {"id": 1, "enabled": False},
+                        {"device_name": "radio1", "enabled": False},
                     ]
                 },
             }
@@ -1825,7 +1825,7 @@ def test_update_80211w_openwrt(uci_configs_init, infrastructure, network_restart
 
     uci_data = update(
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "DevWPA3",
             "hidden": False,
@@ -1844,7 +1844,7 @@ def test_update_80211w_openwrt(uci_configs_init, infrastructure, network_restart
 
     uci_data = update(
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "DevWPA3",
             "hidden": False,
@@ -1863,7 +1863,7 @@ def test_update_80211w_openwrt(uci_configs_init, infrastructure, network_restart
 
     uci_data = update(
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "DevWPA23",
             "hidden": False,
@@ -1882,7 +1882,7 @@ def test_update_80211w_openwrt(uci_configs_init, infrastructure, network_restart
 
     uci_data = update(
         {
-            "id": 0,
+            "device_name": "radio0",
             "enabled": True,
             "SSID": "DevWPA23",
             "hidden": False,
@@ -1999,15 +1999,15 @@ def test_get_settings_slot_bus_openwrt(file_root_init, uci_configs_init, infrast
     res = infrastructure.process_message({"module": "wifi", "action": "get_settings", "kind": "request"})
     assert "errors" not in res
 
-    devices = {d["id"]: d for d in res["data"]["devices"]}
+    devices = {d["device_name"]: d for d in res["data"]["devices"]}
 
     # radio0 path matches wlan0
-    assert devices[0].get("slot") == "2"
-    assert devices[0].get("bus") == "pci"
+    assert devices["radio0"].get("slot") == "2"
+    assert devices["radio0"].get("bus") == "pci"
 
     # radio1 path now matches wlan1
-    assert devices[1].get("slot") == "1"
-    assert devices[1].get("bus") == "pci"
+    assert devices["radio1"].get("slot") == "1"
+    assert devices["radio1"].get("bus") == "pci"
 
 
 @pytest.mark.file_root_path(FILE_ROOT_PATH)
@@ -2023,12 +2023,12 @@ def test_get_settings_no_slot_bus_without_match_openwrt(file_root_init, uci_conf
     res = infrastructure.process_message({"module": "wifi", "action": "get_settings", "kind": "request"})
     assert "errors" not in res
 
-    devices = {d["id"]: d for d in res["data"]["devices"]}
+    devices = {d["device_name"]: d for d in res["data"]["devices"]}
 
     # radio0 path matches wlan0 — slot and bus must be present
-    assert devices[0].get("slot") == "2"
-    assert devices[0].get("bus") == "pci"
+    assert devices["radio0"].get("slot") == "2"
+    assert devices["radio0"].get("bus") == "pci"
 
     # radio1 path has no match — slot and bus must be absent
-    assert "slot" not in devices[1]
-    assert "bus" not in devices[1]
+    assert "slot" not in devices["radio1"]
+    assert "bus" not in devices["radio1"]

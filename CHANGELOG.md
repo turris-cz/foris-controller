@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - VLANs are stored as explicit `8021q` device sections in `/etc/config/network` (`vlan_<iface>_<vid>`),
   the physical port stays in `dev_wan`. Config with the implicit device name (`eth2.100`) is still read
   and rewritten on update.
+- **breaking** wifi: radios are identified by `device_name`, the name of their `wifi-device` section,
+  instead of numerical `id`. Radios no longer have to be named `radio<N>`.
+- wifi: the numeric suffix of the `guest_turris_<N>` interface is allocated when the guest interface is
+  created and kept afterwards, instead of being derived from the radio on every update.
 
 ### Fixed
 - wifi: alter htmodes filter for 2G bands

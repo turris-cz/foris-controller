@@ -46,7 +46,7 @@ def get_default_enc_mode(band: str) -> str:
 # However we treat this config as not configured wifi yet and return TOS preferred mode instead
 DEFAULT_CONFIG = [
     {
-        "id": 0,
+        "device_name": "radio0",
         "slot": "2",
         "bus": "pci",
         "enabled": False,
@@ -143,7 +143,7 @@ DEFAULT_CONFIG = [
         ],
     },
     {
-        "id": 1,
+        "device_name": "radio1",
         "enabled": False,
         "SSID": "Turris",
         "hidden": False,
@@ -200,7 +200,7 @@ class MockWifiHandler(Handler, BaseMockHandler):
     @classmethod
     def _update_device(
         cls,
-        id,
+        device_name,
         enabled,
         SSID=None,
         hidden=None,
@@ -215,7 +215,7 @@ class MockWifiHandler(Handler, BaseMockHandler):
         # try to find the device
         dev = None
         for device in cls.devices:
-            if id == device["id"]:
+            if device_name == device["device_name"]:
                 dev = device
 
         # device not found
@@ -224,7 +224,7 @@ class MockWifiHandler(Handler, BaseMockHandler):
 
         dev["enabled"] = enabled
         if not enabled:
-            # don't need to check furhter input is only {"enabled": True, "id": X}
+            # don't need to check furhter input is only {"enabled": True, "device_name": X}
             return True
 
         # find corresponding band
