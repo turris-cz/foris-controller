@@ -17,14 +17,9 @@
 # Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 #
 
-import logging
-
 from foris_controller.handler_base import BaseMockHandler
-from foris_controller.utils import logger_wrapper
 
 from .. import Handler
-
-logger = logging.getLogger(__name__)
 
 
 class MockPasswordHandler(Handler, BaseMockHandler):
@@ -37,7 +32,6 @@ class MockPasswordHandler(Handler, BaseMockHandler):
         b"password_from_other": {"count": 666, "list": "other"},
     }
 
-    @logger_wrapper(logger)
     def check_foris_password(self, password):
         """Mocks password checking
 
@@ -50,7 +44,18 @@ class MockPasswordHandler(Handler, BaseMockHandler):
             return "unset"
         return "good" if self.foris_password == password else "bad"
 
-    @logger_wrapper(logger)
+    def check_system_password(self, password):
+        """Mocks system password checking
+
+        :param password: in plain text password
+        :type password: bytes
+        :returns: "good" / "bad" / "unset"
+        :rtype: str
+        """
+        if MockPasswordHandler.system_password is None:
+            return "unset"
+        return "good" if self.system_password == password else "bad"
+
     def set_foris_password(self, password):
         """Mocks password setting for foris
 
@@ -68,7 +73,6 @@ class MockPasswordHandler(Handler, BaseMockHandler):
         MockPasswordHandler.guide_set.set(True)
         return {"result": True}
 
-    @logger_wrapper(logger)
     def set_system_password(self, password):
         """Mocks password setting for system
 
@@ -77,9 +81,10 @@ class MockPasswordHandler(Handler, BaseMockHandler):
         :returns: {result: True} or {result: False, list: ..., count: ...}
         :rtype: dict
         """
-        MockPasswordHandler.system_password = password
         if password in MockPasswordHandler.filter_passwords:
             res = {"result": False}
             res.update(**MockPasswordHandler.filter_passwords[password])
             return res
+
+        MockPasswordHandler.system_password = password
         return {"result": True}

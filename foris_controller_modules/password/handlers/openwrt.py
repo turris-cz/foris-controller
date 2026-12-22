@@ -17,23 +17,18 @@
 # Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 #
 
-import logging
-
 from foris_controller.exceptions import UciRecordNotFound
 from foris_controller.handler_base import BaseOpenwrtHandler
-from foris_controller.utils import logger_wrapper
-from foris_controller_backends.password import ForisPasswordUci, SystemPasswordCmd
+from foris_controller_backends.password import ForisPasswordUci, SystemPasswordCmd, SystemPasswordFile
 
 from .. import Handler
-
-logger = logging.getLogger(__name__)
 
 
 class OpenwrtPasswordHandler(Handler, BaseOpenwrtHandler):
     uci = ForisPasswordUci()
     cmd = SystemPasswordCmd()
+    file = SystemPasswordFile()
 
-    @logger_wrapper(logger)
     def check_foris_password(self, password):
         """Checks foris password
 
@@ -47,7 +42,19 @@ class OpenwrtPasswordHandler(Handler, BaseOpenwrtHandler):
         except UciRecordNotFound:
             return "unset"
 
-    @logger_wrapper(logger)
+    def check_system_password(self, password):
+        """Checks password of the system (root)
+
+        :param password: plain text password
+        :type password: bytes
+        :returns: "good" / "bad" / "unset"
+        :rtype: str
+        """
+        result = self.file.check_password(password)
+        if result is None:
+            return "unset"
+        return "good" if result else "bad"
+
     def set_foris_password(self, password):
         """Sets password for foris
 
@@ -58,7 +65,6 @@ class OpenwrtPasswordHandler(Handler, BaseOpenwrtHandler):
         """
         return self.uci.set_password(password)
 
-    @logger_wrapper(logger)
     def set_system_password(self, password):
         """Sets password for the system (root)
 

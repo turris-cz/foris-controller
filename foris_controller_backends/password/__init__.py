@@ -17,13 +17,17 @@
 # Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 #
 
+import ctypes
+import ctypes.util
+import hmac
 import logging
 import pathlib
+import threading
 
 import pbkdf2
 
 from foris_controller_backends.cmdline import BackendCommandFailed, BaseCmdLine
-from foris_controller_backends.files import BaseMatch
+from foris_controller_backends.files import BaseMatch, inject_file_root
 from foris_controller_backends.uci import (
     UciBackend,
     UciException,
@@ -98,6 +102,41 @@ class ForisPasswordUci:
             return True
         except (UciRecordNotFound, UciException):
             return False
+
+
+class SystemPasswordFile:
+    SHADOW_PATH = "/etc/shadow"
+    # crypt() returns a static buffer and requests are processed in threads
+    CRYPT_LOCK = threading.Lock()
+
+    def _read_hash(self) -> str:
+        """Returns password hash of root, empty when the password was not set yet"""
+        # BaseFile is not used here as it logs the content
+        with inject_file_root(self.SHADOW_PATH).open() as f:
+            for line in f:
+                if line.startswith("root:"):
+                    # a locked password has the original hash after "!", a new router has only "!"
+                    return line.split(":")[1].lstrip("!")
+        raise LookupError(f"root is not in {self.SHADOW_PATH}")
+
+    def check_password(self, password: bytes) -> bool | None:
+        """Checks password of root
+
+        :returns: None when the password was not set yet, otherwise whether it matches
+        """
+        password_hash = self._read_hash().encode()
+        if not password_hash:
+            return None
+        if password_hash.startswith(b"*") or b"\0" in password:
+            return False
+
+        # the crypt module is not in Python 3.13 and newer
+        crypt = ctypes.CDLL(ctypes.util.find_library("crypt")).crypt
+        crypt.argtypes = (ctypes.c_char_p, ctypes.c_char_p)
+        crypt.restype = ctypes.c_char_p
+        with self.CRYPT_LOCK:
+            computed = crypt(password, password_hash)
+        return computed is not None and hmac.compare_digest(computed, password_hash)
 
 
 class SystemPasswordCmd(BaseCmdLine):

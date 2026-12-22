@@ -28,14 +28,18 @@ class PasswordModule(BaseModule):
     logger = logging.getLogger(__name__)
 
     def action_check(self, data):
-        """Checks whether provided password (base64 encoded) matches the current foris password
+        """Checks whether provided password (base64 encoded) matches the current one
 
-        :param data: {"password": "<base64 string>"}
+        :param data: {"password": "<base64 string>", "type": "foris" / "system"}, type is optional
+            and defaults to "foris"
         :type data: dict
-        :returns: {"result": True / False}
+        :returns: {"status": "good" / "bad" / "unset"}
         :rtype: dict
         """
-        return {"status": self.handler.check_foris_password(base64.b64decode(data["password"]))}
+        decoded = base64.b64decode(data["password"])
+        if data.get("type", "foris") == "system":
+            return {"status": self.handler.check_system_password(decoded)}
+        return {"status": self.handler.check_foris_password(decoded)}
 
     def action_set(self, data):
         """Sets the password for foris web interface xor system
@@ -58,6 +62,6 @@ class PasswordModule(BaseModule):
         return res
 
 
-@wrap_required_functions(["check_foris_password", "set_foris_password", "set_system_password"])
+@wrap_required_functions(["check_foris_password", "check_system_password", "set_foris_password", "set_system_password"])
 class Handler:
     pass
