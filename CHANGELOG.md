@@ -20,10 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - wifi: alter htmodes filter for 2G bands
+- password: passwords are not written to the debug log by the password handlers
 - wan: sqm interface follows the wan device when VLAN is changed
 - networks: wan port with VLAN is not reported as unassigned port anymore
 
 ### Added
+- password: optional `type` in `check` to check the password of root as well
 - wan, lan, guest: `update_settings` reply contains `reason` (`interface-not-available`, `vlan-duplicate`,
   with the `interface` and `vlan_id`) when the VLANs were refused
 - about: `uptime` (seconds since boot) in the `about.get` reply

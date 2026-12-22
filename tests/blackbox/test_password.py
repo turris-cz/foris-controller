@@ -221,3 +221,61 @@ def test_password_filter(uci_configs_init, pass_file, infrastructure):
         "kind": "reply",
         "module": "password",
     }
+
+
+def check_password(infrastructure, password, **kwargs):
+    res = infrastructure.process_message(
+        {
+            "module": "password",
+            "action": "check",
+            "kind": "request",
+            "data": {"password": base64.b64encode(password).decode("utf-8"), **kwargs},
+        }
+    )
+    return res["data"]["status"]
+
+
+@pytest.mark.only_backends(["openwrt"])
+@pytest.mark.file_root_path(FILE_ROOT_PATH)
+def test_check_system_openwrt(uci_configs_init, infrastructure):
+    # hash of root_password is in test_password_files/etc/shadow
+    assert check_password(infrastructure, b"root_password", type="system") == "good"
+    assert check_password(infrastructure, b"other_password", type="system") == "bad"
+    assert check_password(infrastructure, b"root_password\0", type="system") == "bad"
+    assert check_password(infrastructure, b"", type="system") == "bad"
+    # the default is foris password
+    assert check_password(infrastructure, b"root_password") != "good"
+    assert check_password(infrastructure, b"root_password", type="foris") != "good"
+
+
+@pytest.mark.only_backends(["openwrt"])
+@pytest.mark.file_root_path(FILE_ROOT_PATH + "_locked")
+def test_check_system_locked_root(uci_configs_init, infrastructure):
+    # the same hash, locked by passwd -l
+    assert check_password(infrastructure, b"root_password", type="system") == "good"
+    assert check_password(infrastructure, b"other_password", type="system") == "bad"
+
+
+@pytest.mark.only_backends(["openwrt"])
+def test_check_system_new_router(uci_configs_init, infrastructure):
+    # there is only ! in test_root/etc/shadow
+    assert check_password(infrastructure, b"", type="system") == "unset"
+    assert check_password(infrastructure, b"root_password", type="system") == "unset"
+
+
+@pytest.mark.only_backends(["mock"])
+def test_check_system_mock(uci_configs_init, infrastructure):
+    res = infrastructure.process_message(
+        {
+            "module": "password",
+            "action": "set",
+            "kind": "request",
+            "data": {
+                "password": base64.b64encode(b"root_password").decode("utf-8"),
+                "type": "system",
+            },
+        }
+    )
+    assert res["data"] == {"result": True}
+    assert check_password(infrastructure, b"root_password", type="system") == "good"
+    assert check_password(infrastructure, b"other_password", type="system") == "bad"
